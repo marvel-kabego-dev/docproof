@@ -26,6 +26,7 @@ import type {
   DocumentationContract,
   FixSuggestion,
   ProjectSelection,
+  VerificationCoverage,
   VerificationRun,
   VerificationSummary,
 } from '../types';
@@ -35,6 +36,7 @@ import {
   computeTrustScore,
   createCurrentHistoryRun,
   createFreshProjectSelection,
+  deriveCoverage,
 } from '../utils/verification';
 
 type VerificationMode = 'idle' | 'running' | 'complete' | 'error';
@@ -52,6 +54,7 @@ interface ContractsContextValue {
   previousScore: number;
   summary: VerificationSummary;
   areaScores: ReturnType<typeof computeAreaScores>;
+  coverage: VerificationCoverage;
   setProject: (project: ProjectSelection) => void;
   useDemoProject: () => void;
   startVerification: (selection?: ProjectSelection) => void;
@@ -73,12 +76,13 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
   const [contracts, setContracts] = useState<DocumentationContract[]>([]);
   const [fixes, setFixes] = useState<FixSuggestion[]>([]);
   const [trustScoreAfter, setTrustScoreAfter] = useState<number | null>(null);
+  const [backendCoverage, setBackendCoverage] = useState<VerificationCoverage | null>(null);
   const [verifyError, setVerifyError] = useState('');
   const [project, setProject] = useState<ProjectSelection>(defaultProject);
   const [history, setHistory] = useState<VerificationRun[]>([]);
   const [verificationMode, setVerificationMode] = useState<VerificationMode>('idle');
   const [previousScore, setPreviousScore] = useState(0);
-  const [lastVerifiedLabel, setLastVerifiedLabel] = useState('Not verified yet');
+  const [lastVerifiedLabel, setLastVerifiedLabel] = useState('No checks run yet');
 
   // On mount: restore project from sessionStorage, then fetch live contracts
   // and verification status from the backend.
@@ -90,17 +94,21 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
     }
 
     getVerifyStatus()
-      .then(({ status, error }) => {
+      .then(({ status, error, coverage }) => {
         if (status === 'error') {
           setVerifyError(error || 'Verification failed.');
           setContracts([]);
           setFixes([]);
           setTrustScoreAfter(null);
+          setBackendCoverage(null);
           setVerificationMode('error');
           return;
         }
         if (status === 'running') setVerificationMode('running');
-        if (status === 'complete') setVerificationMode('complete');
+        if (status === 'complete') {
+          setVerificationMode('complete');
+          setBackendCoverage(coverage ?? null);
+        }
         return getContracts().then((data) => {
           if (data.length > 0) setContracts(data);
         });
@@ -118,6 +126,10 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
   const summary = useMemo(() => computeSummary(contracts), [contracts]);
   const score = useMemo(() => computeTrustScore(contracts), [contracts]);
   const areaScores = useMemo(() => computeAreaScores(contracts), [contracts]);
+  const coverage = useMemo(
+    () => backendCoverage ?? deriveCoverage(contracts, project.documentation),
+    [backendCoverage, contracts, project.documentation],
+  );
 
   const useDemoProject = useCallback(() => {
     setProject({
@@ -132,11 +144,13 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
   const startVerification = useCallback((selection: ProjectSelection = project) => {
     setVerifyError('');
     setVerificationMode('running');
+    setBackendCoverage(null);
     triggerVerification(selection).catch((error: unknown) => {
       setVerifyError(error instanceof Error ? error.message : 'Verification could not be started.');
       setContracts([]);
       setFixes([]);
       setTrustScoreAfter(null);
+      setBackendCoverage(null);
       setVerificationMode('error');
     });
   }, [project]);
@@ -147,10 +161,11 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
   const finishVerification = useCallback(() => {
     const poll = window.setInterval(() => {
       getVerifyStatus()
-        .then(({ status, error, trust_score_after }) => {
+        .then(({ status, error, trust_score_after, coverage }) => {
           if (status === 'complete') {
             window.clearInterval(poll);
             setTrustScoreAfter(trust_score_after);
+            setBackendCoverage(coverage ?? null);
             return Promise.all([getContracts(), getFixes()]).then(([data, fixData]) => {
               setContracts(data);
               setFixes(fixData);
@@ -166,6 +181,7 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
             setContracts([]);
             setFixes([]);
             setTrustScoreAfter(null);
+            setBackendCoverage(null);
             setVerificationMode('error');
           }
         })
@@ -175,6 +191,7 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
           setContracts([]);
           setFixes([]);
           setTrustScoreAfter(null);
+          setBackendCoverage(null);
           setVerificationMode('error');
         });
     }, 2000);
@@ -201,6 +218,9 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
   const completeReverification = useCallback(async (contractId: string) => {
     const beforeScore = computeTrustScore(contracts);
     const updatedContract = await reverifyContract(contractId);
+    if (updatedContract.coverage) {
+      setBackendCoverage(updatedContract.coverage);
+    }
     const previousIndex = contracts.findIndex((contract) => contract.id === contractId);
     const next = contracts.filter(
       (contract) => contract.id !== contractId && contract.id !== updatedContract.id,
@@ -226,7 +246,8 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
     setHistory([]);
     setVerificationMode('idle');
     setPreviousScore(0);
-    setLastVerifiedLabel('Not verified yet');
+    setBackendCoverage(null);
+    setLastVerifiedLabel('No checks run yet');
     setProject(createFreshProjectSelection(DEFAULT_BRANCH, DEFAULT_DOCUMENTATION));
     sessionStorage.removeItem('docproof_project');
   }, []);
@@ -241,7 +262,8 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
     setHistory([]);
     setVerificationMode('idle');
-    setLastVerifiedLabel('Not verified yet');
+    setBackendCoverage(null);
+    setLastVerifiedLabel('No checks run yet');
     setProject({
       repository: DEMO_REPOSITORY,
       branch: DEFAULT_BRANCH,
@@ -262,6 +284,7 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
     previousScore,
     summary,
     areaScores,
+    coverage,
     setProject,
     useDemoProject,
     startVerification,
@@ -286,6 +309,7 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
     previousScore,
     summary,
     areaScores,
+    coverage,
     useDemoProject,
     startVerification,
     finishVerification,

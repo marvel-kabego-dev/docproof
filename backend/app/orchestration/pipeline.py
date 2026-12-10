@@ -30,13 +30,14 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
 from app.core.models import (
     DocumentationContract,
     FixSuggestion,
+    VerificationCoverage,
     VerificationSummary,
 )
 from app.orchestration.subagents import (
@@ -47,6 +48,7 @@ from app.orchestration.subagents import (
     runtime_agent,
 )
 from app.orchestration.subagents.reverification_agent import ReverificationResult
+from app.verification.coverage import build_coverage
 from app.verification.documentation_sources import resolve_documentation_paths
 from app.verification.trust_score import calculate_trust_score
 
@@ -78,6 +80,10 @@ class PipelineResult(BaseModel):
     trust_score_after:
         Always ``None`` for an initial pipeline run.  A post-fix score is only
         available after a real re-verification completes.
+    coverage:
+        The selected documentation scope plus per-area counts of the checks
+        that were actually generated. Empty areas are reported as having no
+        checkable results, never as a pass.
     elapsed_seconds:
         Wall-clock time taken by the pipeline run (float, rounded to 3 dp).
     """
@@ -89,6 +95,7 @@ class PipelineResult(BaseModel):
     trust_score: float
     trust_score_after: Optional[float] = None
     elapsed_seconds: float
+    coverage: Optional[VerificationCoverage] = None
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +212,19 @@ def run(
     # Stage 1–4: verification agents
     # ------------------------------------------------------------------
     documentation_paths = resolve_documentation_paths(repo, documentation)
+
+    if documentation_paths is None:
+        coverage_documentation: list[str] = []
+        coverage_scope: Literal["selected", "repository_default"] = (
+            "repository_default"
+        )
+    else:
+        coverage_documentation = [
+            path.relative_to(repo).as_posix()
+            for path in documentation_paths
+        ]
+        coverage_scope = "selected"
+
     contracts = _run_verification_agents(repo, backend, documentation_paths)
 
     # ------------------------------------------------------------------
@@ -219,6 +239,11 @@ def run(
     # ------------------------------------------------------------------
     summary = _build_summary(contracts)
     trust_score = calculate_trust_score(contracts)
+    coverage = build_coverage(
+        contracts,
+        documentation=coverage_documentation,
+        scope=coverage_scope,
+    )
     elapsed = round(time.perf_counter() - t0, 3)
 
     # Post-fix state is only known after a human-approved fix is applied and
@@ -230,6 +255,7 @@ def run(
         summary=summary,
         trust_score=trust_score,
         trust_score_after=None,
+        coverage=coverage,
         elapsed_seconds=elapsed,
     )
 

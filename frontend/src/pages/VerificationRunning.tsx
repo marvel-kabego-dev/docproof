@@ -99,17 +99,17 @@ export default function VerificationRunning() {
         <div className="verification-title">
           <span className="live-dot" />
           <div>
-            <h1>Verifying Documentation</h1>
-            <p>DocProof is reading your selected local documentation files and checking them against repository evidence.</p>
+            <h1>Checking Selected Documentation</h1>
+            <p>DocProof is running rule-based checks for runtime versions, commands, configuration, and API routes against your selected local documentation files.</p>
           </div>
         </div>
         <ProgressIndicator progress={progress} />
 
         <section className="workflow-stage-list panel">
           <div className={progress >= 8 ? 'complete' : 'active'}><span><Icon name="check" size={14} /></span><div><strong>Opening Local Project</strong><small>Reading files from {repoName} as currently checked out.</small></div></div>
-          <div className={progress >= 88 ? 'complete' : progress >= 18 ? 'active' : ''}><span><Icon name={progress >= 88 ? 'check' : 'refresh'} size={14} /></span><div><strong>Verifying Repository Claims</strong><small>Comparing claims against code, configuration, and routes.</small></div></div>
-          <div className={progress >= 96 ? 'complete' : progress >= 88 ? 'active' : ''}><span><Icon name={progress >= 96 ? 'check' : 'code'} size={14} /></span><div><strong>Generating Evidence</strong><small>Building evidence-backed Documentation Contracts.</small></div></div>
-          <div className={progress >= 100 ? 'complete' : progress >= 96 ? 'active' : ''}><span><Icon name={progress >= 100 ? 'check' : 'shield'} size={14} /></span><div><strong>Calculating Trust Score</strong><small>Summarizing verification results across all four areas.</small></div></div>
+          <div className={progress >= 88 ? 'complete' : progress >= 18 ? 'active' : ''}><span><Icon name={progress >= 88 ? 'check' : 'refresh'} size={14} /></span><div><strong>Running Supported Checks</strong><small>Checking selected files for the four supported categories.</small></div></div>
+          <div className={progress >= 96 ? 'complete' : progress >= 88 ? 'active' : ''}><span><Icon name={progress >= 96 ? 'check' : 'code'} size={14} /></span><div><strong>Generating Results</strong><small>Building Documentation Contracts for the checks that ran.</small></div></div>
+          <div className={progress >= 100 ? 'complete' : progress >= 96 ? 'active' : ''}><span><Icon name={progress >= 100 ? 'check' : 'shield'} size={14} /></span><div><strong>Calculating Trust Score</strong><small>Summarizing only the generated checks, not all documentation content.</small></div></div>
         </section>
 
         <div className="verification-area-grid">{areaProgress.map((item) => <VerificationAreaCard key={item.area} item={item} />)}</div>

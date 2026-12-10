@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from app.core.models import DocumentationContract, FixSuggestion, VerificationSummary
+from app.core.models import (
+    DocumentationContract,
+    FixSuggestion,
+    VerificationCoverage,
+    VerificationSummary,
+)
 from app.orchestration.pipeline import PipelineResult, run, run_and_dump
 
 # ---------------------------------------------------------------------------
@@ -63,6 +68,20 @@ class TestPipelineResultSchema:
         # A post-fix score cannot exist before a fix is applied and checked.
         assert pipeline_result.trust_score_after is None
 
+    def test_has_coverage(self, pipeline_result):
+        assert isinstance(pipeline_result.coverage, VerificationCoverage)
+
+    def test_coverage_lists_all_supported_areas(self, pipeline_result):
+        assert [
+            category.area
+            for category in pipeline_result.coverage.categories
+        ] == [
+            "runtime_requirements",
+            "commands",
+            "config_env",
+            "api_docs",
+        ]
+
     def test_has_elapsed_seconds(self, pipeline_result):
         assert isinstance(pipeline_result.elapsed_seconds, float)
 
@@ -76,7 +95,8 @@ class TestPipelineResultSchema:
     def test_all_required_keys_present(self, pipeline_result):
         keys = set(pipeline_result.model_dump().keys())
         assert {"contracts", "fixes", "reverification", "summary",
-                "trust_score", "trust_score_after", "elapsed_seconds"}.issubset(keys)
+                "trust_score", "trust_score_after", "coverage",
+                "elapsed_seconds"}.issubset(keys)
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +183,49 @@ class TestSummary:
     def test_summary_passed_matches_pass_contracts(self, pipeline_result):
         pass_count = sum(1 for c in pipeline_result.contracts if c.status == "pass")
         assert pipeline_result.summary.passed == pass_count
+
+
+# ---------------------------------------------------------------------------
+# Coverage metadata
+# ---------------------------------------------------------------------------
+
+class TestCoverage:
+    def test_generated_results_matches_summary_total(self, pipeline_result):
+        assert pipeline_result.coverage.generated_results == pipeline_result.summary.total
+
+    def test_category_counts_match_contracts(self, pipeline_result):
+        for category in pipeline_result.coverage.categories:
+            area_contracts = [
+                contract
+                for contract in pipeline_result.contracts
+                if contract.area == category.area
+            ]
+
+            assert category.generated_results == len(area_contracts)
+            assert category.passed == sum(
+                1 for contract in area_contracts if contract.status == "pass"
+            )
+            assert category.failed == sum(
+                1 for contract in area_contracts if contract.status == "fail"
+            )
+            assert category.warnings == sum(
+                1 for contract in area_contracts if contract.status == "warning"
+            )
+
+    def test_default_discovery_scope_is_explicit(self, pipeline_result):
+        assert pipeline_result.coverage.documentation == []
+        assert pipeline_result.coverage.documentation_scope == "repository_default"
+
+    def test_selected_documentation_is_reported(self):
+        result = run(
+            SAMPLE_REPO,
+            backend_path=BACKEND_DIR,
+            documentation=["README.md"],
+        )
+
+        assert result.coverage.documentation == ["README.md"]
+        assert result.coverage.documentation_scope == "selected"
+        assert result.coverage.generated_results == result.summary.total
 
 
 # ---------------------------------------------------------------------------
@@ -319,6 +382,7 @@ class TestRunAndDump:
         assert "summary" in parsed
         assert "trust_score" in parsed
         assert "trust_score_after" in parsed
+        assert "coverage" in parsed
         assert "elapsed_seconds" in parsed
 
     def test_indent_respected(self):
@@ -362,3 +426,11 @@ class TestEmptyRepo:
         assert s.passed == 0
         assert s.failed == 0
         assert s.warnings == 0
+
+    def test_empty_repo_coverage_has_no_checkable_results(self, tmp_path):
+        result = run(tmp_path)
+
+        assert result.coverage.generated_results == 0
+        for category in result.coverage.categories:
+            assert category.generated_results == 0
+            assert category.outcome == "no_checkable_results"

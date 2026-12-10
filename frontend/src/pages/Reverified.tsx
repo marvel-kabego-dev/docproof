@@ -91,9 +91,9 @@ export default function Reverified() {
       ) : (
         <section className="verification-success">
           <span className="success-mark"><Icon name="check" size={26} /></span>
-          <span className="eyebrow">Verification Passed</span>
-          <h1>The documentation now matches the repository.</h1>
-          <p>The approved correction was re-verified against repository evidence.</p>
+          <span className="eyebrow">Rule-based Check Passed</span>
+          <h1>The checked claim now matches repository evidence.</h1>
+          <p>The approved correction was applied and its generated check passed again. Other documentation content was not re-reviewed.</p>
           <div className="before-after-result panel"><article><span>BEFORE</span><strong className="bad">FAILED</strong><small>{contract.expected}</small></article><Icon name="arrow-right" size={20} /><article><span>AFTER</span><strong className="good">PASSED</strong><small>{contract.actual}</small></article></div>
           <div className="score-improvement panel"><span>Documentation Trust Score</span><div><strong>{previousScore}</strong><Icon name="arrow-right" size={18} /><strong>{score}</strong><b>+{Math.max(0, score - previousScore)}</b></div></div>
           <div className="result-actions"><button className="button button-primary" onClick={() => navigate('/dashboard')}>Return to Dashboard</button><button className="button button-secondary" onClick={() => navigate(`/contracts/${contract.id}`)}>View Contract</button><button className="button button-ghost" onClick={() => navigate('/issues')}>Review Remaining Issues</button></div>

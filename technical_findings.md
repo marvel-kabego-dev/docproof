@@ -313,3 +313,317 @@ reuse.
 - Frontend production build: **passed**.
 - Pylance signature-compatibility requests timed out; the Python call paths were
   exercised by the full backend suite.
+
+## Explicit verification coverage and truthful UI language
+
+### Problem
+
+The dashboard presented generated contracts as if they represented the whole
+documentation: `N claims checked`, `Evidence-backed results`, and
+`Documentation Verified` when every generated contract passed. Categories with
+zero contracts were rendered as `0%` or could read as unchecked, and the UI had
+no way to say which documentation files or supported check categories were
+actually included.
+
+The rule-based scanners only generate results for four categories (runtime
+versions, commands, configuration/environment references, and API routes). They
+do not read or verify every statement, example, or code block, so the product
+must not imply a complete documentation review.
+
+### Changes made
+
+1. **Added narrow coverage metadata to the backend**
+   - `backend/app/core/models.py` adds `CoverageOutcome`, `DocumentationScope`,
+     `CoverageCategory`, and `VerificationCoverage`.
+   - `backend/app/verification/coverage.py` is a new pure builder that reports
+     the selected documentation paths, the four supported areas in stable
+     order, generated-result counts per area, and an explicit outcome.
+   - Zero generated results produce `no_checkable_results`; they are never
+     classified as `all_generated_checks_passed`.
+   - `PipelineResult.coverage` is populated by every initial pipeline run. The
+     field is optional on the model for backward compatibility with callers
+     that construct results directly.
+
+2. **Carried coverage through the API and re-verification**
+   - `backend/app/api/verify.py` stores coverage with the verification state and
+     returns it from both the synchronous `/verify` test path and
+     `GET /verify/status`, so a page refresh can restore it.
+   - `backend/app/api/reverify.py` recomputes coverage from the fresh scan,
+     falls back to building it from the stored documentation scope when a
+     caller supplies a legacy result without coverage, publishes it through
+     `/verify/status`, and includes it in the re-verification response.
+
+3. **Added frontend types, fallback derivation, and context state**
+   - `frontend/src/types.ts` mirrors the new backend fields and adds
+     `VerifyStatus` / `ReverificationResponse`.
+   - `frontend/src/api/client.ts` types `/verify/status` and `/reverify/{id}`
+     responses with coverage.
+   - `frontend/src/utils/verification.ts` adds `deriveCoverage`, a fallback for
+     older responses that derives the same categories and explicitly returns
+     `no_checkable_results` for empty areas.
+   - `frontend/src/context/ContractsContext.tsx` restores coverage on mount and
+     after verification, updates it after re-verification, clears it on errors,
+     and exposes it to pages.
+
+4. **Replaced broad UI claims with coverage-aware language**
+   - `frontend/src/components/CoverageSummary.tsx` (new) shows the selected
+     documentation files, the four supported categories, per-category generated
+     counts, and neutral empty states. It is reused on the Dashboard and Trust
+     Score pages.
+   - `frontend/src/pages/Dashboard.tsx` now says `generated checks` rather than
+     `claims checked`, describes the score as covering only generated checks,
+     and distinguishes `No checkable results` from `No issues in generated
+     checks`.
+   - `frontend/src/pages/TrustScore.tsx`, `TrustScoreGauge.tsx`, `Contracts.tsx`,
+     `History.tsx`, `Issues.tsx`, `VerificationRunning.tsx`,
+     `ProjectSetup.tsx`, `Reverified.tsx`, `ProgressIndicator.tsx`,
+     `SpotlightSearch.tsx`, and `TopBar.tsx` were updated to avoid whole-document
+     or whole-repository claims. The progress indicator no longer fabricates a
+     `17 of 17 claims verified` count.
+   - `frontend/src/styles/globals.css` adds compact coverage-scope, empty-card,
+     and neutral success-state styles.
+
+5. **Documented the meaning of coverage**
+   - `README.md` adds a `What coverage means` section that lists the four
+     supported categories, explains generated-result counts and trust-score
+     basis, and states that zero-result categories are not passes.
+
+### Files changed
+
+- `backend/app/core/models.py`: adds coverage outcome/scope literals and the
+  `CoverageCategory` / `VerificationCoverage` models.
+- `backend/app/verification/coverage.py` (new): stable four-area coverage
+  builder with honest empty-category outcomes.
+- `backend/app/orchestration/pipeline.py`: records selected documentation,
+  scope, and coverage on every initial pipeline result.
+- `backend/app/api/verify.py`: stores coverage with verification state, returns
+  it from `/verify` and `/verify/status`, and keeps it fresh after a successful
+  re-verification.
+- `backend/app/api/reverify.py`: rebuilds coverage when needed, publishes it,
+  and includes it in the re-verification response.
+- `backend/tests/test_coverage.py` (new): unit coverage for the builder.
+- `backend/tests/test_pipeline.py`: coverage assertions for populated and empty
+  repositories and for selected documentation.
+- `backend/tests/test_api.py`: API assertions for selected scope, status
+  restoration, empty results, and re-verification coverage.
+- `frontend/src/types.ts`: TypeScript mirrors for coverage and status /
+  re-verification responses.
+- `frontend/src/api/client.ts`: typed coverage in status and re-verification
+  responses.
+- `frontend/src/utils/verification.ts`: `deriveCoverage` fallback and shared
+  stable area ordering.
+- `frontend/src/utils/verification.test.ts`: coverage derivation tests.
+- `frontend/src/context/ContractsContext.tsx`: coverage state, mount/status
+  restoration, re-verification updates, and reset behavior.
+- `frontend/src/components/CoverageSummary.tsx` (new): selected files,
+  supported categories, generated counts, and neutral empty states.
+- `frontend/src/pages/Dashboard.tsx`: coverage-aware score heading, generated
+  result counts, coverage panel, and honest empty/success states.
+- `frontend/src/pages/TrustScore.tsx`: score described as a summary of generated
+  checks plus the shared coverage panel.
+- `frontend/src/components/TrustScoreGauge.tsx`: labels that avoid implying
+  whole-document verification and support an explicit empty state.
+- `frontend/src/pages/Contracts.tsx`: generated-check wording, selected-file
+  context, and distinct "no checkable results" / filtered-empty states.
+- `frontend/src/pages/History.tsx`: historical counts described as generated
+  checks.
+- `frontend/src/pages/Issues.tsx`: neutral empty-state language that does not
+  imply the whole documentation was verified.
+- `frontend/src/pages/VerificationRunning.tsx`: progress stages describe the
+  four supported checks instead of repository-wide claim verification.
+- `frontend/src/pages/ProjectSetup.tsx`: explains that only selected files are
+  checked for the four supported categories.
+- `frontend/src/pages/Reverified.tsx`: limits success language to the checked
+  claim.
+- `frontend/src/components/ProgressIndicator.tsx`: removes the fabricated
+  `17 of 17 claims verified` count.
+- `frontend/src/components/SpotlightSearch.tsx`: searches generated checks.
+- `frontend/src/components/TopBar.tsx`: `Last check run` instead of
+  `Last verified`.
+- `frontend/src/styles/globals.css`: coverage scope, empty-card, and neutral
+  success-state styles.
+- `README.md`: documents what coverage means and what it does not cover.
+- `technical_findings.md`: this completion report.
+
+### Coverage field meanings
+
+- `coverage.documentation`: repository-relative paths supplied by the user and
+  included in the run in selection order. Empty when the caller used the
+  scanners' default discovery.
+- `coverage.documentation_scope`: `selected` when explicit paths were supplied,
+  `repository_default` when scanners discovered documentation themselves.
+- `coverage.categories`: exactly the four supported areas in stable order. Each
+  entry contains `generated_results`, `passed`, `failed`, `warnings`, and
+  `outcome`.
+- `coverage.categories[].generated_results`: the number of contracts produced by
+  rule-based scanners for that area. It is **not** the number of claims in the
+  document.
+- `coverage.categories[].outcome`: `all_generated_checks_passed` when at least
+  one check was generated and none failed or warned, `issues_found` when a
+  generated check failed or warned, and `no_checkable_results` when no checks
+  were generated.
+- `coverage.generated_results`: total generated contracts; equals
+  `summary.total` for a run.
+
+### Tests added or updated
+
+- `backend/tests/test_coverage.py` (new) covers selected documentation,
+  per-area counts, warning/failure outcomes, empty categories, all-passing
+  categories, and repository-default scope.
+- `backend/tests/test_pipeline.py` verifies coverage exists, lists all four
+  supported areas, matches summary and per-area contract counts, reports the
+  selected scope, and reports `no_checkable_results` for an empty repository.
+- `backend/tests/test_api.py` verifies `/verify` and `/verify/status` report
+  selected coverage, an empty project produces no checkable results, and a
+  successful re-verification returns fresh coverage.
+- `frontend/src/utils/verification.test.ts` adds coverage derivation tests,
+  including the all-empty case.
+
+### Validation
+
+- Focused backend tests (`test_coverage.py`, `test_pipeline.py`,
+  `test_api.py`): **139 passed**.
+- Full backend suite: **631 passed**.
+- Frontend logic tests: **11 passed**.
+- Frontend TypeScript typecheck: **passed**.
+- Frontend production build: **passed**.
+
+### Remaining gaps and assumptions
+
+- DocProof still cannot count "unchecked claims". Ordinary prose, examples, and
+  code blocks are not reliably identifiable by the current rule-based scanners,
+  so the UI does not report such a count.
+- Coverage describes the four existing categories only. The rule parsers were
+  not broadened as part of this task.
+- Selected documentation files limit documentation claim sources, but code,
+  configuration, `.env.example`, and backend route files remain evidence
+  sources by design.
+- History rows persist the score and summary but not coverage metadata; the
+  history screen therefore describes generated checks without the selected-file
+  scope.
+- Coverage uses the backend's in-process verification state. If the backend
+  restarts, status returns `idle` and coverage is absent until another run; the
+  frontend then derives a fallback from whatever contracts it fetches.
+- The trust score for a run with zero generated contracts remains `0.0` for
+  formula consistency, but the UI labels it `No checkable results` rather than
+  a low-confidence or passing result.
+
+## Roadmap A1 — run-scoped verification record model
+
+### Task
+
+Add the `RunRecord` Pydantic model required by roadmap task A1. The record is
+the durable identity for a verification run: repository path plus a redacted
+display label, optional Git revision, documentation scope, lifecycle
+status/error, summary/trust score/coverage, and timestamps.
+
+### Changes made
+
+- `backend/app/core/models.py`
+  - Adds the `RunStatus` literal (`pending`, `running`, `completed`, `failed`).
+  - Adds `RunRecord` with:
+    - `run_id`
+    - internal `repository_path` and display-only `repository_label`
+    - optional `commit_revision`
+    - `documentation` + `documentation_scope`
+    - `status` + optional `error`
+    - optional `summary`, `trust_score`, and `coverage`
+    - `created_at` + optional `finished_at`
+  - Adds `to_public_dict()`, the explicit public serialization boundary. It
+    drops `repository_path`, re-derives `repository_label` from the internal
+    path, replaces detailed errors with a generic public message, and validates
+    top-level and coverage documentation paths as repository-relative.
+    `model_dump()` remains the internal (storage) representation.
+  - Validates that failed runs carry an error, non-failed runs do not carry an
+    error, and `finished_at` is not earlier than `created_at`.
+  - Rejects records that carry both `summary` and `coverage` when
+    `summary.total` and `coverage.generated_results` disagree.
+  - Normalizes `repository_label` on construction, so a caller-supplied full
+    path cannot be stored as the label.
+- `backend/app/core/labels.py` (new)
+  - `display_label_for_repository` returns only the project folder name. It
+    recognizes both `/` and `\\` separators on any host, discards drive
+    prefixes, and falls back to `project` for root paths.
+- `backend/app/core/run_record.py` (new)
+  - Re-exports `display_label_for_repository` from `app.core.labels`.
+  - `read_commit_revision` runs a read-only
+    `git -C <repo> rev-parse --verify HEAD` with an argument array and bounded
+    timeout. Missing Git, a non-repository directory, a non-zero exit, or a
+    timeout all return `None`.
+  - `create_run_record` builds the model, resolves the internal path, redacts
+    the display label, captures the revision when available, and defaults
+    `created_at` to the current UTC time.
+- `backend/tests/test_run_record.py` (new)
+  - Covers complete-run serialization with matching summary/coverage totals, an
+    empty completed run with `no_checkable_results` coverage, a failed run with
+    no results, and rejection of mismatched summary/coverage totals.
+  - Proves `to_public_dict()` omits `repository_path` and redacts a bad
+    full-path label for both POSIX and Windows-style paths, while
+    `model_dump()` keeps the path for internal storage.
+  - Covers error-state and timestamp validation, display-label redaction for
+    both separator styles, root-path fallbacks, non-Git directories, a missing
+    Git executable, and mocked Git success, non-zero exit, and timeout paths.
+
+### Review fixes (targeted A1 follow-up)
+
+1. **Safe public serialization.** `RunRecord` keeps the internal
+   `repository_path` for storage, but public output now goes through
+   `to_public_dict()`, which removes the path and derives the label from the
+   internal path. Construction also normalizes `repository_label`, so a
+   caller-supplied absolute path cannot survive in the field or in public
+   output. Tests cover POSIX and Windows-style private paths with deliberately
+   bad labels.
+2. **Summary/coverage consistency.** A record with both `summary` and
+   `coverage` is rejected when `summary.total` differs from
+   `coverage.generated_results`. The complete-run test now builds three
+   contracts so its summary and coverage agree. Valid empty runs and failed
+   runs with absent results still pass.
+3. **Git revision coverage.** Added mocked tests for a successful
+   `rev-parse` (returns `HEAD`), a non-zero exit, and a timeout, while keeping
+   the missing-Git and non-repository cases.
+4. **Protect every public path-bearing field.** Public errors now use a generic
+   message rather than forwarding arbitrary exception text. Documentation paths
+   are normalized to `/` separators and reject absolute paths, drive paths, and
+   parent traversal. The public serializer revalidates both documentation
+   lists, protecting output even if a model is mutated after construction.
+
+### Behavior and scope
+
+The model and helper are additive. They are **not** yet wired into SQLite,
+the API, or the frontend; those belong to A2 onward. Existing verification and
+re-verification behavior is unchanged.
+
+The model deliberately represents an empty completed run as
+`summary.total == 0`, `trust_score == 0.0`, and coverage categories with
+`no_checkable_results`. A failed run can omit summary, score, and coverage but
+must include an error message and must not violate timestamp ordering. When
+both summary and coverage are present, their totals must agree.
+
+`model_dump()` remains internal and includes `repository_path`. Any future
+user-facing surface (API response, history row, log line, CLI output) must call
+`to_public_dict()` instead. That public view omits the repository path, derives
+the label, withholds detailed error text, and emits only validated
+repository-relative documentation paths. `repository_label` is always derived
+from the internal path; caller-supplied labels are normalized rather than
+trusted. Detailed errors remain available only in the internal model.
+
+### Validation
+
+- Focused run-record tests: **27 passed** (`python -m pytest
+  tests/test_run_record.py -q`).
+- Full backend suite: **658 passed** (`python -m pytest -q`).
+
+### Gaps left for later roadmap tasks
+
+- The revision is the local `HEAD` only; dirty-state detection, branch names,
+  and remote identity are not included.
+- `repository_label` is a derived basename, so two checkouts with the same
+  folder name can share a display label, and a custom label cannot be supplied.
+  The full path remains available internally for operational disambiguation.
+- The public boundary is a model method only. A2/A3/A4 must ensure every
+  user-facing response and history serialization uses `to_public_dict()`; a
+  careless `model_dump()` would expose `repository_path` and detailed error
+  text, which are intentionally retained only for internal use.
+- Run records are not persisted yet (A2), not exposed through a run-scoped API
+  (A3/A4), and not restored after restart (A6).
+- Existing history rows are unchanged; no migration is part of A1.

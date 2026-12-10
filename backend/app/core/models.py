@@ -9,8 +9,56 @@ when constructing instances in Python code.
 """
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from typing import List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+from app.core.labels import display_label_for_repository
+
+
+_WINDOWS_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
+_PUBLIC_RUN_ERROR = (
+    "The verification run failed. Detailed error information is withheld "
+    "from public output."
+)
+
+
+def _normalize_documentation_paths(paths: object) -> list[str]:
+    if not isinstance(paths, (list, tuple)):
+        raise ValueError("documentation paths must be a list")
+
+    normalized: list[str] = []
+    for path in paths:
+        if not isinstance(path, str) or not path.strip() or "\x00" in path:
+            raise ValueError("documentation paths must be non-empty strings")
+
+        portable_path = path.replace("\\", "/")
+        if portable_path.startswith("/") or _WINDOWS_DRIVE_PREFIX.match(
+            portable_path
+        ):
+            raise ValueError("documentation paths must be repository-relative")
+
+        parts = portable_path.split("/")
+        if ".." in parts:
+            raise ValueError("documentation paths must not traverse parents")
+
+        normalized_parts = [
+            part for part in parts if part and part != "."
+        ]
+        if not normalized_parts:
+            raise ValueError("documentation paths must name a file")
+
+        normalized.append("/".join(normalized_parts))
+
+    return normalized
 
 
 # ---------------------------------------------------------------------------
@@ -23,6 +71,16 @@ VerificationArea = Literal[
     "config_env",
     "api_docs",
 ]
+
+CoverageOutcome = Literal[
+    "all_generated_checks_passed",
+    "issues_found",
+    "no_checkable_results",
+]
+
+DocumentationScope = Literal["selected", "repository_default"]
+
+RunStatus = Literal["pending", "running", "completed", "failed"]
 
 PatchType = Literal["doc_edit", "config_edit", "code_edit"]
 
@@ -94,6 +152,123 @@ class VerificationSummary(BaseModel):
     passed: int
     failed: int
     warnings: int
+
+
+class CoverageCategory(BaseModel):
+    """Generated verification results for one supported area.
+
+    ``generated_results`` counts contracts produced by rule-based scanners, not
+    every claim that appears in the documentation. An empty category is
+    explicitly represented as ``no_checkable_results`` rather than a pass.
+    """
+
+    area: VerificationArea
+    generated_results: int
+    passed: int
+    failed: int
+    warnings: int
+    outcome: CoverageOutcome
+
+
+class VerificationCoverage(BaseModel):
+    """Narrow description of what a verification run actually covered."""
+
+    documentation: List[str] = Field(default_factory=list)
+    documentation_scope: DocumentationScope = "selected"
+    categories: List[CoverageCategory] = Field(default_factory=list)
+    generated_results: int = 0
+
+    @field_validator("documentation", mode="before")
+    @classmethod
+    def _validate_documentation_paths(cls, value: object) -> list[str]:
+        return _normalize_documentation_paths(value)
+
+
+class RunRecord(BaseModel):
+    """Durable identity and outcome of one verification run.
+
+    ``repository_path`` is retained for internal operations and appears in
+    ``model_dump()``. Public output must use :meth:`to_public_dict`, which omits
+    the path and derives a display-only ``repository_label``.
+    """
+
+    run_id: str
+    repository_path: str
+    repository_label: str
+    commit_revision: Optional[str] = None
+    documentation: List[str] = Field(default_factory=list)
+    documentation_scope: DocumentationScope = "selected"
+    status: RunStatus = "pending"
+    error: Optional[str] = None
+    summary: Optional[VerificationSummary] = None
+    trust_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    coverage: Optional[VerificationCoverage] = None
+    created_at: datetime
+    finished_at: Optional[datetime] = None
+
+    def to_public_dict(self) -> dict:
+        """Return a display-safe view that omits the machine path.
+
+        ``model_dump`` is the internal representation (storage and internal
+        callers). Anything a person can read — UI, history, logs, CLI — must
+        use this method instead.
+        """
+
+        data = self.model_dump(mode="json")
+        data.pop("repository_path", None)
+        data["repository_label"] = display_label_for_repository(
+            self.repository_path
+        )
+        data["documentation"] = _normalize_documentation_paths(
+            self.documentation
+        )
+        if self.error is not None:
+            data["error"] = _PUBLIC_RUN_ERROR
+
+        if self.coverage is not None:
+            data["coverage"]["documentation"] = _normalize_documentation_paths(
+                self.coverage.documentation
+            )
+
+        return data
+
+    @field_validator("documentation", mode="before")
+    @classmethod
+    def _validate_documentation_paths(cls, value: object) -> list[str]:
+        return _normalize_documentation_paths(value)
+
+    @model_validator(mode="after")
+    def _validate_lifecycle(self) -> RunRecord:
+        # The label is always derived from the internal path so a
+        # caller-supplied value cannot expose a parent directory.
+        self.repository_label = display_label_for_repository(
+            self.repository_path
+        )
+
+        if self.status == "failed" and not (self.error or "").strip():
+            raise ValueError("failed runs require an error message")
+
+        if self.status != "failed" and self.error:
+            raise ValueError("only failed runs may carry an error")
+
+        if (
+            self.summary is not None
+            and self.coverage is not None
+            and self.summary.total != self.coverage.generated_results
+        ):
+            raise ValueError(
+                "summary.total must match coverage.generated_results"
+            )
+
+        if (
+            self.finished_at is not None
+            and self.finished_at < self.created_at
+        ):
+            raise ValueError(
+                "finished_at must not be earlier than created_at"
+            )
+
+        return self
 
 
 class ProjectSelection(BaseModel):

@@ -1,4 +1,10 @@
-import type { DocumentationContract, FixSuggestion, ProjectSelection } from '../types';
+import type {
+  DocumentationContract,
+  FixSuggestion,
+  ProjectSelection,
+  ReverificationResponse,
+  VerifyStatus,
+} from '../types';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? '';
 
@@ -52,12 +58,12 @@ export async function rejectFix(id: string): Promise<DocumentationContract> {
   return request<DocumentationContract>(`/reject/${encodeURIComponent(id)}`, { method: 'POST' });
 }
 
-export async function reverifyContract(id: string): Promise<DocumentationContract> {
-  return request<DocumentationContract>(`/reverify/${encodeURIComponent(id)}`, { method: 'POST' });
+export async function reverifyContract(id: string): Promise<ReverificationResponse> {
+  return request<ReverificationResponse>(`/reverify/${encodeURIComponent(id)}`, { method: 'POST' });
 }
 
-export async function getVerifyStatus(): Promise<{ status: string; error: string; trust_score_after: number | null }> {
-  return request<{ status: string; error: string; trust_score_after: number | null }>('/verify/status');
+export async function getVerifyStatus(): Promise<VerifyStatus> {
+  return request<VerifyStatus>('/verify/status');
 }
 
 export async function getFixes(): Promise<FixSuggestion[]> {

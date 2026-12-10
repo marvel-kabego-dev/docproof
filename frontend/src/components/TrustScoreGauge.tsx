@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 
-export default function TrustScoreGauge({ score, previous }: { score: number; previous?: number }) {
+export default function TrustScoreGauge({ score, previous, empty = false }: { score: number; previous?: number; empty?: boolean }) {
   const radius = 60;
   const circumference = 2 * Math.PI * radius;
   const clampedScore = Math.max(0, Math.min(100, score));
   const offset = circumference - (clampedScore / 100) * circumference;
   const delta = previous === undefined ? 0 : score - previous;
-  const label = score >= 90 ? 'Highly verified' : score >= 75 ? 'Mostly verified' : score >= 50 ? 'Needs attention' : 'Low confidence';
+  const label = empty
+    ? 'No checkable results'
+    : score >= 90
+      ? 'Generated checks passing'
+      : score >= 75
+        ? 'Mostly passing'
+        : score >= 50
+          ? 'Needs attention'
+          : 'Low confidence';
 
   const [displayScore, setDisplayScore] = useState(0);
   const rafRef = useRef<number | null>(null);

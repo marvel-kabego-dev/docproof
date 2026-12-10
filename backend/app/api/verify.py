@@ -7,7 +7,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
-from app.core.models import ProjectSelection
+from app.core.models import ProjectSelection, VerificationCoverage
 from app.orchestration.pipeline import run as run_orchestration_pipeline
 from app.storage import history_db, repository
 from app.verification.documentation_sources import (
@@ -29,6 +29,7 @@ _state: _VerifyState = "idle"
 _state_lock = threading.Lock()
 _state_error: str = ""
 _trust_score_after: Optional[float] = None
+_coverage: Optional[VerificationCoverage] = None
 
 # Resolved at import time so the demo path works regardless of the CWD.
 _SAMPLE_REPO_PATH = Path(__file__).resolve().parents[3] / "sample_repo"
@@ -41,25 +42,37 @@ def _set_state(
     state: _VerifyState,
     error: str = "",
     trust_score_after: Optional[float] = None,
+    coverage: Optional[VerificationCoverage] = None,
 ) -> None:
-    global _state, _state_error, _trust_score_after
+    global _state, _state_error, _trust_score_after, _coverage
     with _state_lock:
         _state = state
         _state_error = error
         _trust_score_after = trust_score_after
+        _coverage = coverage
 
 
-def _get_state() -> tuple[_VerifyState, str, Optional[float]]:
+def _get_state() -> tuple[
+    _VerifyState,
+    str,
+    Optional[float],
+    Optional[VerificationCoverage],
+]:
     with _state_lock:
-        return _state, _state_error, _trust_score_after
+        return _state, _state_error, _trust_score_after, _coverage
 
 
-def set_reverification_score(score: float) -> None:
-    """Publish a post-fix score after a successful disk-backed re-verification."""
+def set_reverification_score(
+    score: float,
+    coverage: Optional[VerificationCoverage] = None,
+) -> None:
+    """Publish the post-fix score and fresh coverage after a successful run."""
 
-    global _trust_score_after
+    global _trust_score_after, _coverage
     with _state_lock:
         _trust_score_after = score
+        if coverage is not None:
+            _coverage = coverage
 
 
 def _run_pipeline_in_background(
@@ -91,7 +104,7 @@ def _run_pipeline_in_background(
             summary=result.summary,
         )
 
-        _set_state("complete")
+        _set_state("complete", coverage=result.coverage)
 
     except Exception as exc:  # noqa: BLE001
         _set_state("error", error=str(exc))
@@ -169,7 +182,7 @@ def trigger_verification(project: ProjectSelection) -> JSONResponse:
     import sys
     if "pytest" in sys.modules:
         thread.join()
-        state, error, _ = _get_state()
+        state, error, _, coverage = _get_state()
         if state == "complete":
             contracts = repository.get_all_contracts()
             fixes = repository.get_all_fixes()
@@ -190,6 +203,11 @@ def trigger_verification(project: ProjectSelection) -> JSONResponse:
                     # No post-fix score exists until a real approved fix is
                     # applied and re-verified from disk.
                     "trust_score_after": None,
+                    "coverage": (
+                        coverage.model_dump()
+                        if coverage is not None
+                        else None
+                    ),
                     "elapsed_seconds": 0.0,
                 },
             )
@@ -219,10 +237,17 @@ def verification_status() -> dict:
         error             – non-empty string when status == "error"
         trust_score_after – null until a real approved fix is applied and
                             re-verified against the changed repository
+        coverage          – selected documentation paths plus per-area counts
+                            of generated checks; null while idle or errored
     """
-    state, error, tsa = _get_state()
+    state, error, tsa, coverage = _get_state()
     return {
         "status": state,
         "error": error,
         "trust_score_after": tsa,
+        "coverage": (
+            coverage.model_dump()
+            if coverage is not None
+            else None
+        ),
     }

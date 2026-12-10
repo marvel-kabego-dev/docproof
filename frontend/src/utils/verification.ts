@@ -1,14 +1,23 @@
 import type {
   ContractFilters,
+  CoverageCategory,
   DocumentationContract,
   IssueBucket,
   ProjectSelection,
   VerificationArea,
+  VerificationCoverage,
   VerificationRun,
   VerificationSummary,
 } from '../types.ts';
 
 export type ContractFilter = ContractFilters['status'];
+
+const VERIFICATION_AREAS: VerificationArea[] = [
+  'runtime_requirements',
+  'commands',
+  'config_env',
+  'api_docs',
+];
 
 export function createFreshProjectSelection(
   branch: string,
@@ -49,14 +58,7 @@ export function computeTrustScore(contracts: DocumentationContract[]): number {
 export function computeAreaScores(
   contracts: DocumentationContract[],
 ): Record<VerificationArea, number> {
-  const areas: VerificationArea[] = [
-    'runtime_requirements',
-    'commands',
-    'config_env',
-    'api_docs',
-  ];
-
-  return areas.reduce<Record<VerificationArea, number>>((scores, area) => {
+  return VERIFICATION_AREAS.reduce<Record<VerificationArea, number>>((scores, area) => {
     scores[area] = computeTrustScore(contracts.filter((contract) => contract.area === area));
     return scores;
   }, {
@@ -65,6 +67,44 @@ export function computeAreaScores(
     config_env: 0,
     api_docs: 0,
   });
+}
+
+/**
+ * Derive coverage metadata from generated contracts.
+ *
+ * Used as a fallback when an older backend response does not include coverage.
+ * Empty categories are explicitly `no_checkable_results`, never a pass.
+ */
+export function deriveCoverage(
+  contracts: DocumentationContract[],
+  documentation: string[],
+): VerificationCoverage {
+  const categories = VERIFICATION_AREAS.map<CoverageCategory>((area) => {
+    const areaContracts = contracts.filter((contract) => contract.area === area);
+    const passed = areaContracts.filter((contract) => contract.status === 'pass').length;
+    const failed = areaContracts.filter((contract) => contract.status === 'fail').length;
+    const warnings = areaContracts.filter((contract) => contract.status === 'warning').length;
+
+    return {
+      area,
+      generated_results: areaContracts.length,
+      passed,
+      failed,
+      warnings,
+      outcome: areaContracts.length === 0
+        ? 'no_checkable_results'
+        : failed === 0 && warnings === 0
+          ? 'all_generated_checks_passed'
+          : 'issues_found',
+    };
+  });
+
+  return {
+    documentation: [...documentation],
+    documentation_scope: 'selected',
+    categories,
+    generated_results: contracts.length,
+  };
 }
 
 export function filterContracts(

@@ -69,7 +69,7 @@ export default function SpotlightSearch({ onClose }: { onClose: () => void }) {
           <p className="spotlight-empty">No contracts match <em>"{query}"</em></p>
         )}
         {!query.trim() && (
-          <p className="spotlight-hint">Start typing to search claims, evidence, categories, or file names.</p>
+          <p className="spotlight-hint">Start typing to search generated checks, evidence, categories, or file names.</p>
         )}
       </div>
     </div>

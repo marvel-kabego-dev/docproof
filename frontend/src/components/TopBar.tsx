@@ -28,7 +28,7 @@ export default function TopBar({
           <span className="topbar-search-hint">Search</span>
           <kbd>⌘K</kbd>
         </button>
-        <span className="last-verified"><Icon name="clock" size={14} /> Last verified: {lastVerified}</span>
+        <span className="last-verified"><Icon name="clock" size={14} /> Last check run: {lastVerified}</span>
         <button className="button button-secondary compact topbar-new-repo" onClick={onNewRepository}><Icon name="github" size={14} /> Verify Another Repository</button>
         <button className="button button-primary compact" onClick={onVerify}><Icon name="refresh" size={14} /> Run Verification</button>
       </div>

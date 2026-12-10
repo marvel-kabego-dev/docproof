@@ -15,7 +15,7 @@ const tabs: { value: IssueBucket; label: string }[] = [
 
 export default function Issues() {
   const navigate = useNavigate();
-  const { contracts } = useContracts();
+  const { contracts, coverage } = useContracts();
   const [tab, setTab] = useState<IssueBucket>('open');
   const issueContracts = useMemo(() => contracts.filter((contract) => contract.status !== 'pass' || contract.approvalStatus !== 'pending'), [contracts]);
   const grouped = useMemo(() => tabs.reduce<Record<IssueBucket, typeof issueContracts>>((result, item) => {
@@ -27,7 +27,28 @@ export default function Issues() {
     <section className="page-stack">
       <div className="page-heading"><div><span className="eyebrow">Documentation repair queue</span><h1>Issues & Fixes</h1><p>Review mismatches, warnings, rejected corrections, and resolved documentation drift.</p></div></div>
       <div className="issues-tabs panel">{tabs.map((item) => <button key={item.value} onClick={() => setTab(item.value)} className={tab === item.value ? 'active' : ''}>{item.label}<span>{grouped[item.value].length}</span></button>)}</div>
-      {grouped[tab].length ? <div className="issue-list">{grouped[tab].map((contract) => <IssueCard key={contract.id} contract={contract} actionLabel={tab === 'resolved' ? 'View Contract' : tab === 'rejected' ? 'Review Again' : 'Review Fix'} onAction={() => navigate(tab === 'resolved' ? `/contracts/${contract.id}` : `/contracts/${contract.id}/fix`)} />)}</div> : <EmptyState title={tab === 'open' ? 'No open documentation issues' : `No ${tabs.find((item) => item.value === tab)?.label.toLowerCase()} items`} description={tab === 'open' ? 'All currently verifiable claims are resolved or awaiting another state.' : 'There are no contracts in this lifecycle state right now.'} />}
+      {grouped[tab].length ? (
+        <div className="issue-list">
+          {grouped[tab].map((contract) => (
+            <IssueCard
+              key={contract.id}
+              contract={contract}
+              actionLabel={tab === 'resolved' ? 'View Contract' : tab === 'rejected' ? 'Review Again' : 'Review Fix'}
+              onAction={() => navigate(tab === 'resolved' ? `/contracts/${contract.id}` : `/contracts/${contract.id}/fix`)}
+            />
+          ))}
+        </div>
+      ) : tab === 'open' && coverage.generated_results === 0 ? (
+        <EmptyState
+          title="No checkable results"
+          description="DocProof did not generate any checks for the selected files in its supported categories. This is not a verification pass."
+        />
+      ) : (
+        <EmptyState
+          title={tab === 'open' ? 'No generated checks need attention' : `No ${tabs.find((item) => item.value === tab)?.label.toLowerCase()} items`}
+          description={tab === 'open' ? 'No issues were found in the checks DocProof generated. This does not confirm the rest of the documentation.' : 'There are no contracts in this lifecycle state right now.'}
+        />
+      )}
     </section>
   );
 }

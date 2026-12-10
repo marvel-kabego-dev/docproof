@@ -8,6 +8,7 @@ import {
   computeTrustScore,
   createCurrentHistoryRun,
   createFreshProjectSelection,
+  deriveCoverage,
   filterContracts,
   getIssueBucket,
 } from './verification.ts';
@@ -147,4 +148,30 @@ test('createFreshProjectSelection clears the repository and keeps safe defaults 
   const project = createFreshProjectSelection('main', defaults);
   assert.deepEqual(project, { repository: '', branch: 'main', documentation: defaults });
   assert.notEqual(project.documentation, defaults);
+});
+
+test('deriveCoverage reports per-category generated results without treating empty areas as passes', () => {
+  const coverage = deriveCoverage(contracts, ['README.md', 'docs/api.md']);
+
+  assert.deepEqual(coverage.documentation, ['README.md', 'docs/api.md']);
+  assert.equal(coverage.documentation_scope, 'selected');
+  assert.equal(coverage.generated_results, 4);
+
+  const runtime = coverage.categories.find((category) => category.area === 'runtime_requirements');
+  assert.equal(runtime?.generated_results, 1);
+  assert.equal(runtime?.failed, 1);
+  assert.equal(runtime?.outcome, 'issues_found');
+
+  const commands = coverage.categories.find((category) => category.area === 'commands');
+  assert.equal(commands?.generated_results, 1);
+  assert.equal(commands?.outcome, 'all_generated_checks_passed');
+});
+
+test('deriveCoverage returns no_checkable_results for every empty category', () => {
+  const coverage = deriveCoverage([], ['README.md']);
+
+  assert.equal(coverage.generated_results, 0);
+  assert.equal(coverage.categories.length, 4);
+  assert.ok(coverage.categories.every((category) => category.generated_results === 0));
+  assert.ok(coverage.categories.every((category) => category.outcome === 'no_checkable_results'));
 });

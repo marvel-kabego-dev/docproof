@@ -63,7 +63,7 @@ export default function ProjectSetup() {
       <section className="setup-intro">
         <div className="setup-brand"><span className="brand-mark large"><Icon name="shield" size={21} /></span><span>DocProof</span></div>
         <h1>Your code has tests.<br />Your documentation should too.</h1>
-        <p>Verify that your technical documentation still matches your actual codebase. DocProof finds documentation drift, shows repository evidence, and keeps fixes under human control.</p>
+        <p>Run rule-based checks on selected documentation files for runtime versions, commands, configuration, and API routes. DocProof reports the checks it generated and keeps fixes under human control.</p>
         <div className="setup-workflow" aria-label="DocProof workflow">
           <span>Understand</span><Icon name="arrow-right" size={13} /><span>Verify</span><Icon name="arrow-right" size={13} /><span>Prove</span><Icon name="arrow-right" size={13} /><span>Fix</span><Icon name="arrow-right" size={13} /><span>Verify Again</span>
         </div>
@@ -100,7 +100,7 @@ export default function ProjectSetup() {
             rows={4}
             aria-label="Repository-relative documentation file paths, one per line"
           />
-          <small className="field-help">Enter Markdown, reStructuredText, or plain-text paths relative to the project folder, one per line. These files supply claims; code and configuration files remain evidence sources.</small>
+          <small className="field-help">Enter Markdown, reStructuredText, or plain-text paths relative to the project folder, one per line. DocProof checks only these files for its four supported categories; code and configuration files remain evidence sources.</small>
           {errors.documentation && <small className="field-error">{errors.documentation}</small>}
         </fieldset>
 

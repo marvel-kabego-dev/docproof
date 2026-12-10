@@ -35,6 +35,40 @@ export interface VerificationSummary {
   warnings: number;
 }
 
+export type CoverageOutcome =
+  | 'all_generated_checks_passed'
+  | 'issues_found'
+  | 'no_checkable_results';
+
+export interface CoverageCategory {
+  area: VerificationArea;
+  generated_results: number;
+  passed: number;
+  failed: number;
+  warnings: number;
+  outcome: CoverageOutcome;
+}
+
+export interface VerificationCoverage {
+  documentation: string[];
+  documentation_scope: 'selected' | 'repository_default';
+  categories: CoverageCategory[];
+  generated_results: number;
+}
+
+export interface VerifyStatus {
+  status: string;
+  error: string;
+  trust_score_after: number | null;
+  coverage?: VerificationCoverage | null;
+}
+
+export interface ReverificationResponse extends DocumentationContract {
+  coverage?: VerificationCoverage;
+  trust_score?: number;
+  verified_contract_id?: string;
+}
+
 export interface VerificationRun {
   id: string;
   date: string;

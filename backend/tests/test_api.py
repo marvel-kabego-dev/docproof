@@ -304,6 +304,84 @@ def test_verify_local_sample_repo_returns_completed_results():
     assert "elapsed_seconds" in body
 
 
+def test_verify_response_reports_selected_coverage():
+    sample_repo = Path(__file__).resolve().parents[2] / "sample_repo"
+
+    response = client.post(
+        "/verify",
+        json={
+            "repository": str(sample_repo),
+            "branch": "main",
+            "documentation": ["README.md", "docs/api.md"],
+        },
+    )
+
+    assert response.status_code == 200
+
+    body = response.json()
+    coverage = body["coverage"]
+
+    assert coverage["documentation"] == ["README.md", "docs/api.md"]
+    assert coverage["documentation_scope"] == "selected"
+    assert coverage["generated_results"] == body["summary"]["total"]
+    assert [category["area"] for category in coverage["categories"]] == [
+        "runtime_requirements",
+        "commands",
+        "config_env",
+        "api_docs",
+    ]
+
+
+def test_verify_status_reports_coverage_after_completion():
+    sample_repo = Path(__file__).resolve().parents[2] / "sample_repo"
+
+    response = client.post(
+        "/verify",
+        json={
+            "repository": str(sample_repo),
+            "branch": "main",
+            "documentation": ["README.md"],
+        },
+    )
+
+    assert response.status_code == 200
+
+    status = client.get("/verify/status").json()
+
+    assert status["status"] == "complete"
+    assert status["coverage"]["documentation"] == ["README.md"]
+    assert status["coverage"]["documentation_scope"] == "selected"
+    assert status["coverage"]["generated_results"] == response.json()["summary"]["total"]
+
+
+def test_verify_reports_no_checkable_results_without_generated_contracts(tmp_path):
+    (tmp_path / "README.md").write_text(
+        "# Notes\n\nThis file only contains ordinary prose.\n",
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/verify",
+        json={
+            "repository": str(tmp_path),
+            "branch": "main",
+            "documentation": ["README.md"],
+        },
+    )
+
+    assert response.status_code == 200
+
+    coverage = response.json()["coverage"]
+
+    assert coverage["generated_results"] == 0
+    assert coverage["documentation"] == ["README.md"]
+    assert all(
+        category["generated_results"] == 0
+        and category["outcome"] == "no_checkable_results"
+        for category in coverage["categories"]
+    )
+
+
 def test_verify_initial_run_does_not_auto_approve_or_reverify():
     sample_repo = Path(__file__).resolve().parents[2] / "sample_repo"
 
@@ -790,6 +868,9 @@ def test_reverify_approved_verified_contract_accepts_request(
     assert body["evidence"]
     assert isinstance(body["trust_score_before"], float)
     assert isinstance(body["trust_score"], float)
+    assert body["coverage"]["documentation"] == ["README.md"]
+    assert body["coverage"]["documentation_scope"] == "selected"
+    assert body["coverage"]["generated_results"] == body["summary"]["total"]
 
     after_content = target_file.read_text(
         encoding="utf-8"
@@ -827,6 +908,8 @@ def test_reverify_approved_verified_contract_accepts_request(
     status = client.get("/verify/status").json()
     assert status["status"] == "complete"
     assert status["trust_score_after"] == body["trust_score"]
+    assert status["coverage"]["documentation"] == ["README.md"]
+    assert status["coverage"]["generated_results"] == body["summary"]["total"]
 
 
 def test_reverify_rolls_back_when_fresh_scan_still_fails(

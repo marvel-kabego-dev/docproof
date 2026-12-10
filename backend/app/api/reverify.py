@@ -15,6 +15,7 @@ from app.orchestration.pipeline import (
     run as run_orchestration_pipeline,
 )
 from app.storage import history_db, repository
+from app.verification.coverage import build_coverage
 from app.verification.trust_score import calculate_trust_score
 
 
@@ -260,6 +261,15 @@ def reverify_contract(contract_id: str) -> dict:
 
     fresh_contracts = fresh_result.contracts
     trust_score_after = fresh_result.trust_score
+    fresh_coverage = fresh_result.coverage or build_coverage(
+        fresh_contracts,
+        documentation=context.documentation or None,
+        scope=(
+            "selected"
+            if context.documentation
+            else "repository_default"
+        ),
+    )
 
     # ------------------------------------------------------------
     # 8. Decide from fresh results whether the discrepancy is resolved
@@ -373,7 +383,10 @@ def reverify_contract(contract_id: str) -> dict:
             ),
         ) from exc
 
-    set_reverification_score(trust_score_after)
+    set_reverification_score(
+        trust_score_after,
+        coverage=fresh_coverage,
+    )
 
     # ------------------------------------------------------------
     # 11. Return real verification result
@@ -388,6 +401,7 @@ def reverify_contract(contract_id: str) -> dict:
             "file_changed": applied_fix.changed,
             "target_file": fix.target_file,
             "summary": fresh_result.summary.model_dump(),
+            "coverage": fresh_coverage.model_dump(),
             "trust_score_before": trust_score_before,
             "trust_score": trust_score_after,
             "applied_fix_count": 1,

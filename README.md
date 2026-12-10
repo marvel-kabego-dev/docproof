@@ -1,10 +1,14 @@
 # DocProof
 
-Hackathon implementation for **DocProof**.
 
 > Your code has tests. Your documentation should too.
 
 DocProof verifies whether documentation claims still match repository evidence. The React frontend sends a local project directory and selected documentation paths to the FastAPI backend. GitHub URLs are not cloned or scanned.
+
+For the product goal, current architecture, supported checks, limitations, and
+planned scope, see the [DocProof project handout](handout_information.md).
+Coding agents should follow [AGENT.md](AGENT.md) and execute tasks in
+[scope_redefinition.md](scope_redefinition.md) order.
 
 ## Stack
 
@@ -50,6 +54,31 @@ Set `VITE_API_BASE_URL=http://localhost:8000` in `frontend/.env` if the frontend
 - Repository code, package/configuration files, and backend routes remain evidence sources and are scanned independently.
 - The branch field is informational; DocProof does not change the local checkout.
 - Re-verification reuses the same selected documentation paths.
+
+## What coverage means
+
+DocProof does **not** read or verify every statement in the selected
+documentation files. It runs deterministic, rule-based checks for four
+supported categories:
+
+1. Runtime versions
+2. Project commands
+3. Environment and configuration references
+4. API routes
+
+Each result in the API (`coverage.categories`) reports how many checks were
+**generated** for that category, along with passed/failed/warning counts. The
+Documentation Trust Score is calculated only from those generated checks.
+
+A category with zero generated results is reported as
+`no_checkable_results`. It is never treated as a pass, and the UI must not show
+it as 100% verified. Ordinary prose, examples, code blocks, and claims outside
+the four categories are not counted as "unchecked claims" because the current
+rule-based scanners cannot reliably identify them.
+
+Coverage metadata also records the selected repository-relative documentation
+paths and whether they were explicitly selected (`selected`) or discovered by
+the scanners (`repository_default`).
 
 ## Checks
 

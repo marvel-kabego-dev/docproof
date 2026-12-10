@@ -178,6 +178,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .coverage-card span { display: block; margin-top: 5px; color: var(--muted); font-size: 10px; }
 .coverage-card b { font-size: 13px; }
 .coverage-card .mini-progress { grid-column: 1 / -1; height: 5px; }
+.coverage-card-empty { border-color: #1c2634; background: #0d1420; }
+.coverage-card-empty b, .coverage-empty-label { color: var(--muted); }
+.coverage-card-empty .mini-progress { opacity: .35; }
+.coverage-scope { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(220px, .65fr); gap: 20px; padding: 16px 18px; }
+.coverage-scope-copy strong { font-size: 12px; }
+.coverage-scope-copy p, .coverage-scope-files p { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.coverage-file-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.coverage-file-list code { padding: 4px 7px; color: #c8d6e8; background: #0d1622; border: 1px solid #1f2a3b; border-radius: 6px; font-size: 10px; }
+.success-state-neutral > span { color: var(--muted); background: rgba(148,163,184,.05); border-color: rgba(148,163,184,.16); }
 .issue-list { display: grid; gap: 10px; }
 .issue-card { padding: 17px; }
 .issue-card-header, .issue-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -373,6 +382,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .setup-intro { max-width: 700px; }
   .dashboard-top-grid, .trust-page-grid { grid-template-columns: 1fr; }
   .coverage-grid { grid-template-columns: 1fr 1fr; }
+  .coverage-scope { grid-template-columns: 1fr; }
   .history-row { grid-template-columns: 150px 110px 1fr; }
   .history-meta { grid-column: 1 / -1; justify-self: start; }
 }
