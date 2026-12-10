@@ -1,10 +1,13 @@
 """
 DocProof — sample_repo pipeline smoke test.
+
+The pipeline is read-only: it reports initial findings and fix suggestions.
+Post-fix verification only happens after a human approves a fix and the
+re-verification API applies and checks the changed repository.
 """
 
 import json
 import sys
-from collections import Counter
 from pathlib import Path
 
 REPO_PATH = "../sample_repo"
@@ -12,7 +15,6 @@ BACKEND_PATH = "."
 
 try:
     from app.orchestration.pipeline import run
-    from app.verification.trust_score import calculate_trust_score
 except ImportError as e:
     print(f"[ERROR] Could not import pipeline modules: {e}")
     sys.exit(1)
@@ -33,47 +35,44 @@ def main() -> None:
 
     all_ok = True
 
-    reverified_ids = [c.id for c in result.reverification.contracts]
-    id_counts = Counter(reverified_ids)
-    duplicates = {cid: n for cid, n in id_counts.items() if n > 1}
+    ids = [c.id for c in result.contracts]
+    duplicates = {cid for cid in ids if ids.count(cid) > 1}
 
     ok = check(
-        "No duplicate IDs after reverification",
+        "No duplicate contract IDs",
         len(duplicates) == 0,
-        f"initial={len(result.contracts)} reverified={len(result.reverification.contracts)}"
-        + (f" duplicates={duplicates}" if duplicates else ""),
+        f"contracts={len(ids)}" + (f" duplicates={duplicates}" if duplicates else ""),
     )
     all_ok &= ok
 
     ok = check(
-        "Reverification count matches initial count",
-        len(result.reverification.contracts) == len(result.contracts),
-        f"expected {len(result.contracts)}, got {len(result.reverification.contracts)}",
+        "Initial verification found contracts",
+        len(result.contracts) > 0,
+        f"contracts={len(result.contracts)}",
     )
     all_ok &= ok
 
-    fixed_contracts = [c for c in result.reverification.contracts if c.reverified]
-    stale_evidence = [
-        c.id for c in fixed_contracts
-        if any(word in c.evidence.lower() for word in ["inconsistent", "not found", "mismatch", "missing"])
-    ]
     ok = check(
-        "Evidence refreshed on fixed contracts (no stale mismatch wording)",
-        len(stale_evidence) == 0,
-        f"{len(fixed_contracts)} fixed contracts checked"
-        + (f", stale: {stale_evidence}" if stale_evidence else ""),
+        "Fixes are generated for failing contracts",
+        len(result.fixes) == sum(1 for c in result.contracts if c.status == "fail"),
+        f"fixes={len(result.fixes)}",
     )
     all_ok &= ok
 
-    trust_before = result.trust_score
-    trust_after = getattr(result, "trust_score_after", None)
-    if trust_after is None:
-        trust_after = calculate_trust_score(result.reverification.contracts)
+    ok = check(
+        "Initial verification does not approve or mark contracts reverified",
+        all(
+            not c.approved and not c.reverified and c.approvalStatus == "pending"
+            for c in result.contracts
+        ),
+        "all contracts remain pending",
+    )
+    all_ok &= ok
 
     ok = check(
-        "Trust score improves after fix + re-verification",
-        trust_after > trust_before,
-        f"before={trust_before} after={trust_after}",
+        "Post-fix verification is not run by the initial pipeline",
+        result.reverification is None and result.trust_score_after is None,
+        f"reverification={result.reverification!r} trust_score_after={result.trust_score_after!r}",
     )
     all_ok &= ok
 

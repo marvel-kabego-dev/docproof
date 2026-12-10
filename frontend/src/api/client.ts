@@ -12,7 +12,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new Error(`DocProof API request failed with ${response.status}`);
+    const body = await response.text();
+    let message = `DocProof API request failed with ${response.status}`;
+    if (body) {
+      message = body;
+      try {
+        const parsed: unknown = JSON.parse(body);
+        if (typeof parsed === 'object' && parsed !== null && 'detail' in parsed) {
+          const detail = parsed.detail;
+          if (typeof detail === 'string') message = detail;
+        }
+      } catch {
+        message = body;
+      }
+    }
+    throw new Error(message);
   }
 
   return response.json() as Promise<T>;

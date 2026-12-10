@@ -10,7 +10,7 @@ when constructing instances in Python code.
 from __future__ import annotations
 
 from typing import List, Literal, Optional
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +108,7 @@ class VerificationContext(BaseModel):
 
     repository_path: str
     backend_path: Optional[str] = None
+    documentation: List[str] = Field(default_factory=list)
 
 
 class TrustScoreResponse(BaseModel):

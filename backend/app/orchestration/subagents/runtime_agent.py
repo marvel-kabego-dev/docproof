@@ -189,8 +189,14 @@ def _resolve_python_config(
 # Documentation scanner
 # ---------------------------------------------------------------------------
 
-def _find_doc_files(repo: Path) -> list[Path]:
+def _find_doc_files(
+    repo: Path,
+    documentation_paths: list[Path] | None = None,
+) -> list[Path]:
     """Return all Markdown and RST files in the repo root and docs/ dir."""
+    if documentation_paths is not None:
+        return documentation_paths
+
     candidates: list[Path] = []
     for pattern in ("*.md", "*.rst", "docs/*.md", "docs/*.rst"):
         candidates.extend(repo.glob(pattern))
@@ -314,7 +320,10 @@ _CONFIG_RESOLVERS = {
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def run(repo_path: str | Path) -> list[DocumentationContract]:
+def run(
+    repo_path: str | Path,
+    documentation_paths: list[Path] | None = None,
+) -> list[DocumentationContract]:
     """Scan *repo_path* and return a list of DocumentationContracts.
 
     Parameters
@@ -336,7 +345,7 @@ def run(repo_path: str | Path) -> list[DocumentationContract]:
         )
 
     pkg = _read_package_json(repo)
-    doc_files = _find_doc_files(repo)
+    doc_files = _find_doc_files(repo, documentation_paths)
 
     # Deduplicate: track which (runtime_key) we have already emitted so that
     # repeated claims in the same file (table + prose) don't generate duplicates.

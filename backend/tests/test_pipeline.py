@@ -13,7 +13,6 @@ import pytest
 
 from app.core.models import DocumentationContract, FixSuggestion, VerificationSummary
 from app.orchestration.pipeline import PipelineResult, run, run_and_dump
-from app.orchestration.subagents.reverification_agent import ReverificationResult
 
 # ---------------------------------------------------------------------------
 # Locate the canonical sample_repo relative to this test file.
@@ -51,7 +50,8 @@ class TestPipelineResultSchema:
         assert isinstance(pipeline_result.fixes, list)
 
     def test_has_reverification(self, pipeline_result):
-        assert isinstance(pipeline_result.reverification, ReverificationResult)
+        # Initial verification never runs re-verification.
+        assert pipeline_result.reverification is None
 
     def test_has_summary(self, pipeline_result):
         assert isinstance(pipeline_result.summary, VerificationSummary)
@@ -60,7 +60,8 @@ class TestPipelineResultSchema:
         assert isinstance(pipeline_result.trust_score, float)
 
     def test_has_trust_score_after(self, pipeline_result):
-        assert isinstance(pipeline_result.trust_score_after, float)
+        # A post-fix score cannot exist before a fix is applied and checked.
+        assert pipeline_result.trust_score_after is None
 
     def test_has_elapsed_seconds(self, pipeline_result):
         assert isinstance(pipeline_result.elapsed_seconds, float)
@@ -182,12 +183,17 @@ class TestTrustScore:
         if has_fail:
             assert pipeline_result.trust_score < 100.0
 
-    def test_trust_score_after_in_range(self, pipeline_result):
-        assert 0.0 <= pipeline_result.trust_score_after <= 100.0
+    def test_trust_score_after_not_run_for_initial_verification(self, pipeline_result):
+        assert pipeline_result.trust_score_after is None
 
-    def test_trust_score_after_gte_trust_score(self, pipeline_result):
-        """Applying fixes should not decrease the trust score."""
-        assert pipeline_result.trust_score_after >= pipeline_result.trust_score
+    def test_initial_contracts_are_not_approved(self, pipeline_result):
+        for contract in pipeline_result.contracts:
+            assert contract.approved is False
+            assert contract.approvalStatus == "pending"
+
+    def test_initial_contracts_are_not_reverified(self, pipeline_result):
+        for contract in pipeline_result.contracts:
+            assert contract.reverified is False
 
 
 # ---------------------------------------------------------------------------
@@ -241,47 +247,40 @@ class TestFixes:
 
 
 # ---------------------------------------------------------------------------
-# Re-verification — stage 6
+# Re-verification is not part of initial verification
 # ---------------------------------------------------------------------------
 
-class TestReverification:
-    def test_reverification_is_reverification_result(self, pipeline_result):
-        assert isinstance(pipeline_result.reverification, ReverificationResult)
+class TestReverificationNotRun:
+    def test_reverification_is_none(self, pipeline_result):
+        assert pipeline_result.reverification is None
 
-    def test_reverification_has_contracts(self, pipeline_result):
-        assert isinstance(pipeline_result.reverification.contracts, list)
+    def test_post_fix_score_is_none(self, pipeline_result):
+        assert pipeline_result.trust_score_after is None
 
-    def test_reverification_applied_count_matches_fixes(self, pipeline_result):
-        assert pipeline_result.reverification.applied_fix_count == len(pipeline_result.fixes)
+    def test_fixes_are_suggestions_not_applied(self, pipeline_result):
+        """The pipeline may suggest fixes but must not apply or approve them."""
+        assert len(pipeline_result.fixes) > 0
 
-    def test_reverification_summary_total_positive(self, pipeline_result):
-        assert pipeline_result.reverification.summary.total > 0
+        for fix in pipeline_result.fixes:
+            contract = next(
+                c for c in pipeline_result.contracts if c.id == fix.contract_id
+            )
+            assert contract.approved is False
+            assert contract.approvalStatus == "pending"
+            assert contract.reverified is False
 
-    def test_reverification_summary_counts_sum_to_total(self, pipeline_result):
-        s = pipeline_result.reverification.summary
-        assert s.passed + s.failed + s.warnings == s.total
+    def test_no_contract_claims_to_be_reverified(self, pipeline_result):
+        assert all(
+            contract.reverified is False
+            for contract in pipeline_result.contracts
+        )
 
-    def test_reverification_all_applied_contracts_are_reverified(self, pipeline_result):
-        """Every contract targeted by a fix must have reverified=True."""
-        fix_ids = {f.contract_id for f in pipeline_result.fixes}
-        for c in pipeline_result.reverification.contracts:
-            if c.id in fix_ids:
-                assert c.reverified is True
-
-    def test_reverification_serialises_to_json(self, pipeline_result):
-        raw = json.dumps(pipeline_result.reverification.model_dump())
-        assert json.loads(raw)
-
-    def test_all_approved_contracts_are_reverified(self, pipeline_result):
-        """Every contract that was approved (fix applied) must have reverified=True."""
-        approved_ids = {
-            c.id for c in pipeline_result.reverification.contracts if c.approved
-        }
-        for c in pipeline_result.reverification.contracts:
-            if c.id in approved_ids:
-                assert c.reverified is True, (
-                    f"Contract {c.id} was approved but reverified is False"
-                )
+    def test_serialises_without_fabricated_post_fix_state(self, pipeline_result):
+        dumped = json.loads(
+            json.dumps(pipeline_result.model_dump())
+        )
+        assert dumped["reverification"] is None
+        assert dumped["trust_score_after"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +349,11 @@ class TestEmptyRepo:
     def test_empty_repo_trust_score_zero(self, tmp_path):
         result = run(tmp_path)
         assert result.trust_score == 0.0
+
+    def test_empty_repo_post_fix_state_not_run(self, tmp_path):
+        result = run(tmp_path)
+        assert result.reverification is None
+        assert result.trust_score_after is None
 
     def test_empty_repo_summary_all_zero(self, tmp_path):
         result = run(tmp_path)

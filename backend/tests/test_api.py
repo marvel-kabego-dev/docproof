@@ -13,9 +13,15 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.models import (
+    DocumentationContract,
+    FixSuggestion,
+    VerificationSummary,
+)
 from app.main import app
+from app.orchestration.pipeline import PipelineResult
 from app.storage import db as store
-from app.storage import repository
+from app.storage import history_db, repository
 
 
 @pytest.fixture(autouse=True)
@@ -159,7 +165,7 @@ def test_get_contract_not_found_returns_404():
 # POST /verify
 # ---------------------------------------------------------------------------
 
-def test_verify_valid_payload_returns_202():
+def test_verify_rejects_github_url_with_local_path_guidance():
     payload = {
         "repository": "https://github.com/example/repo",
         "branch": "main",
@@ -168,19 +174,74 @@ def test_verify_valid_payload_returns_202():
 
     r = client.post("/verify", json=payload)
 
-    assert r.status_code == 202
+    assert r.status_code == 422
+    assert "local directory" in r.json()["detail"]
+    assert "GitHub URLs are not supported" in r.json()["detail"]
+    status = client.get("/verify/status").json()
+    assert status["status"] == "error"
+    assert status["error"] == r.json()["detail"]
 
 
-def test_verify_returns_queued_status():
-    payload = {
-        "repository": "https://github.com/example/repo",
-        "branch": "main",
-        "documentation": ["README.md"],
-    }
+def test_verify_rejects_missing_local_directory(tmp_path):
+    response = client.post(
+        "/verify",
+        json={
+            "repository": str(tmp_path / "missing"),
+            "branch": "main",
+            "documentation": ["README.md"],
+        },
+    )
 
-    r = client.post("/verify", json=payload)
+    assert response.status_code == 422
+    assert "not a local directory" in response.json()["detail"]
 
-    assert r.json()["status"] == "verification_queued"
+
+def test_verify_rejects_documentation_path_outside_repository(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("A project", encoding="utf-8")
+
+    response = client.post(
+        "/verify",
+        json={
+            "repository": str(repo),
+            "branch": "main",
+            "documentation": ["../README.md"],
+        },
+    )
+
+    assert response.status_code == 422
+    assert "escapes the repository" in response.json()["detail"]
+
+
+def test_verify_uses_only_selected_documentation_files():
+    sample_repo = Path(__file__).resolve().parents[2] / "sample_repo"
+    response = client.post(
+        "/verify",
+        json={
+            "repository": str(sample_repo),
+            "branch": "main",
+            "documentation": ["README.md"],
+        },
+    )
+
+    assert response.status_code == 200
+    contracts = response.json()["contracts"]
+    assert any(
+        contract["source"].startswith("README.md#")
+        for contract in contracts
+    )
+    assert any(
+        contract["area"] == "runtime_requirements"
+        for contract in contracts
+    )
+    assert not any(
+        contract["source"].startswith("docs/api.md#")
+        for contract in contracts
+    )
+    context = repository.get_verification_context()
+    assert context is not None
+    assert context.documentation == ["README.md"]
 
 
 def test_verify_missing_body_returns_422():
@@ -195,7 +256,7 @@ def test_verify_local_sample_repo_returns_completed_results():
     payload = {
         "repository": str(sample_repo),
         "branch": "main",
-        "documentation": ["README.md"],
+        "documentation": ["README.md", "docs/api.md"],
     }
 
     response = client.post("/verify", json=payload)
@@ -232,15 +293,69 @@ def test_verify_local_sample_repo_returns_completed_results():
     assert isinstance(body["fixes"], list)
 
     assert isinstance(body["trust_score"], float)
-    assert isinstance(body["trust_score_after"], float)
 
     assert 0.0 <= body["trust_score"] <= 100.0
-    assert 0.0 <= body["trust_score_after"] <= 100.0
 
-    assert body["trust_score_after"] >= body["trust_score"]
+    # No post-fix score exists until an approved fix is applied and checked.
+    assert body["trust_score_after"] is None
 
-    assert "reverification" in body
+    assert body["reverification"] is None
+
     assert "elapsed_seconds" in body
+
+
+def test_verify_initial_run_does_not_auto_approve_or_reverify():
+    sample_repo = Path(__file__).resolve().parents[2] / "sample_repo"
+
+    payload = {
+        "repository": str(sample_repo),
+        "branch": "main",
+        "documentation": ["README.md", "docs/api.md"],
+    }
+
+    response = client.post("/verify", json=payload)
+
+    assert response.status_code == 200
+
+    body = response.json()
+
+    contracts = body["contracts"]
+
+    assert len(contracts) > 0
+
+    for contract in contracts:
+        assert contract["approved"] is False
+        assert contract["approvalStatus"] == "pending"
+        assert contract["reverified"] is False
+
+    persisted = repository.get_all_contracts()
+
+    assert len(persisted) > 0
+
+    for contract in persisted:
+        assert contract.approved is False
+        assert contract.approvalStatus == "pending"
+        assert contract.reverified is False
+
+
+def test_verify_status_does_not_publish_post_fix_score():
+    sample_repo = Path(__file__).resolve().parents[2] / "sample_repo"
+
+    response = client.post(
+        "/verify",
+        json={
+            "repository": str(sample_repo),
+            "branch": "main",
+            "documentation": ["README.md", "docs/api.md"],
+        },
+    )
+
+    assert response.status_code == 200
+
+    status = client.get("/verify/status").json()
+
+    assert status["status"] == "complete"
+    assert status["trust_score_after"] is None
 
 
 def test_verify_local_sample_repo_persists_verified_contracts():
@@ -249,7 +364,7 @@ def test_verify_local_sample_repo_persists_verified_contracts():
     payload = {
         "repository": str(sample_repo),
         "branch": "main",
-        "documentation": ["README.md"],
+        "documentation": ["README.md", "docs/api.md"],
     }
 
     verify_response = client.post("/verify", json=payload)
@@ -335,6 +450,7 @@ def test_verify_persists_verification_context():
         Path(context.repository_path)
         == sample_repo.resolve()
     )
+    assert context.documentation == ["README.md"]
 
 
 # ---------------------------------------------------------------------------
@@ -365,6 +481,7 @@ def test_approve_returns_full_contract():
 
     assert body["id"] == "DP-001"
     assert body["status"] == "fail"
+    assert body["reverified"] is False
 
 
 def test_approve_not_found_returns_404():
@@ -382,9 +499,116 @@ def test_approve_persists_across_requests():
     assert body["approved"] is True
 
 
+def test_approve_does_not_change_trust_score():
+    before = client.get("/trust-score").json()["score"]
+
+    response = client.post("/approve/DP-001")
+    assert response.status_code == 200
+
+    after = client.get("/trust-score").json()["score"]
+
+    assert after == before
+
+
 # ---------------------------------------------------------------------------
 # POST /reverify/{id}
 # ---------------------------------------------------------------------------
+
+def _iter_registered_routes(routes):
+    for route in routes:
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            yield from _iter_registered_routes(original.routes)
+            continue
+        yield route
+
+
+def test_exactly_one_post_reverify_route_is_registered():
+    matches = [
+        route
+        for route in _iter_registered_routes(app.routes)
+        if getattr(route, "path", None) == "/reverify/{contract_id}"
+        and "POST" in getattr(route, "methods", set())
+    ]
+
+    assert len(matches) == 1
+
+
+def _runtime_fix(
+    *,
+    contract_id: str = "DP-001",
+    target_file: str = "README.md",
+    old: str = "Requires Node.js 18+",
+    new: str = "Requires Node.js 20+",
+) -> FixSuggestion:
+    return FixSuggestion(
+        contract_id=contract_id,
+        area="runtime_requirements",
+        patch_type="doc_edit",
+        target_file=target_file,
+        description="Update the documented Node.js version.",
+        diff=(
+            f"--- a/{target_file}\n"
+            f"+++ b/{target_file}\n"
+            "@@ -1,1 +1,1 @@\n"
+            f"-{old}\n"
+            f"+{new}"
+        ),
+        raw_fix=new,
+    )
+
+
+def _prepare_repo_with_fix(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a tiny repo, store its context and a fix for DP-001."""
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    readme = repo / "README.md"
+    readme.write_text(
+        "Requires Node.js 18+\n",
+        encoding="utf-8",
+    )
+
+    repository.set_verification_context(
+        repository_path=str(repo),
+    )
+    repository.replace_fixes([_runtime_fix()])
+
+    return repo, readme
+
+
+def _fresh_failing_result() -> PipelineResult:
+    return PipelineResult(
+        contracts=[
+            DocumentationContract(
+                id="FRESH-001",
+                area="runtime_requirements",
+                source="README.md#L42",
+                claim="Requires Node.js 18+",
+                expected="Node.js >=18",
+                actual="Node.js >=20",
+                status="fail",
+                evidence="The fresh scan still reports a mismatch.",
+                suggested_fix="Update the docs.",
+                approvalStatus="pending",
+                approved=False,
+                reverified=False,
+            )
+        ],
+        fixes=[],
+        reverification=None,
+        summary=VerificationSummary(
+            total=1,
+            passed=0,
+            failed=1,
+            warnings=0,
+        ),
+        trust_score=0.0,
+        trust_score_after=None,
+        elapsed_seconds=0.0,
+    )
+
 
 def test_reverify_nonexistent_contract_returns_404():
     response = client.post("/reverify/NONEXISTENT")
@@ -408,8 +632,62 @@ def test_reverify_rejected_contract_returns_409():
     assert response.status_code == 409
 
 
+def test_reverify_approved_without_stored_fix_returns_409():
+    approved = client.post("/approve/DP-001")
+
+    assert approved.status_code == 200
+
+    response = client.post("/reverify/DP-001")
+
+    assert response.status_code == 409
+    assert "No stored fix" in response.json()["detail"]
+
+
+def test_reverify_without_verification_context_returns_409():
+    repository.replace_fixes([_runtime_fix()])
+
+    approved = client.post("/approve/DP-001")
+
+    assert approved.status_code == 200
+
+    response = client.post("/reverify/DP-001")
+
+    assert response.status_code == 409
+    assert "No verification context" in response.json()["detail"]
+
+
+def test_approve_does_not_apply_fix_or_change_verification_state(
+    tmp_path: Path,
+):
+    repo, readme = _prepare_repo_with_fix(tmp_path)
+
+    before = readme.read_text(encoding="utf-8")
+
+    response = client.post("/approve/DP-001")
+
+    assert response.status_code == 200
+
+    body = response.json()
+
+    assert body["status"] == "fail"
+    assert body["reverified"] is False
+    assert body["approved"] is True
+    assert body["approvalStatus"] == "approved"
+
+    # Approval alone must never write to the repository.
+    assert readme.read_text(encoding="utf-8") == before
+
+    persisted = repository.get_contract("DP-001")
+
+    assert persisted is not None
+    assert persisted.status == "fail"
+    assert persisted.reverified is False
+    assert persisted.approved is True
+
+
 def test_reverify_approved_verified_contract_accepts_request(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     import shutil
 
@@ -452,6 +730,12 @@ def test_reverify_approved_verified_contract_accepts_request(
 
     contract_id = selected_fix["contract_id"]
 
+    original_contract = repository.get_contract(contract_id)
+
+    assert original_contract is not None
+    assert original_contract.approved is False
+    assert original_contract.reverified is False
+
     target_file = (
         sample_repo
         / selected_fix["target_file"]
@@ -467,21 +751,339 @@ def test_reverify_approved_verified_contract_accepts_request(
 
     assert approve_response.status_code == 200
 
+    from app.api import reverify as reverify_api
+
+    original_pipeline = reverify_api.run_orchestration_pipeline
+    pipeline_documentation: list[str] | None = None
+
+    def capture_documentation(**kwargs):
+        nonlocal pipeline_documentation
+        pipeline_documentation = kwargs.get("documentation")
+        return original_pipeline(**kwargs)
+
+    monkeypatch.setattr(
+        reverify_api,
+        "run_orchestration_pipeline",
+        capture_documentation,
+    )
+
     response = client.post(
         f"/reverify/{contract_id}"
     )
 
     assert response.status_code == 200
+    assert pipeline_documentation == ["README.md"]
 
     body = response.json()
-    print("REVERIFY RESPONSE BODY:", body)
 
-    assert body["id"] == contract_id
+    assert body["contract_id"] == contract_id
+    assert body["id"] == body["verified_contract_id"]
+    assert body["area"] == original_contract.area
+    assert body["source"] == original_contract.source
+    assert body["status"] == "pass"
     assert body["approvalStatus"] == "approved"
     assert body["approved"] is True
     assert body["reverified"] is True
-    assert body["status"] == "pass"
-# File mutation is out of scope — DocProof applies fixes in-memory only.
+    assert body["verified_from_disk"] is True
+    assert body["file_changed"] is True
+    assert body["target_file"] == selected_fix["target_file"]
+    assert body["evidence"]
+    assert isinstance(body["trust_score_before"], float)
+    assert isinstance(body["trust_score"], float)
+
+    after_content = target_file.read_text(
+        encoding="utf-8"
+    )
+
+    assert after_content != before_content
+
+    persisted = repository.get_all_contracts()
+
+    reverified = [
+        contract
+        for contract in persisted
+        if contract.reverified
+    ]
+
+    assert len(reverified) == 1
+
+    persisted_match = reverified[0]
+
+    assert persisted_match.area == original_contract.area
+    assert persisted_match.source == original_contract.source
+    assert persisted_match.status == "pass"
+    assert persisted_match.approved is True
+    assert persisted_match.approvalStatus == "approved"
+
+    history = history_db.get_history(
+        repository=str(sample_repo.resolve()),
+    )
+
+    assert len(history) >= 1
+    assert history[0]["runType"] == "reverify"
+    assert abs(history[0]["trustScore"] - body["trust_score"]) < 0.01
+    assert history[0]["summary"] == body["summary"]
+
+    status = client.get("/verify/status").json()
+    assert status["status"] == "complete"
+    assert status["trust_score_after"] == body["trust_score"]
+
+
+def test_reverify_rolls_back_when_fresh_scan_still_fails(
+    tmp_path: Path,
+    monkeypatch,
+):
+    repo, readme = _prepare_repo_with_fix(tmp_path)
+
+    before = readme.read_text(encoding="utf-8")
+
+    approved = client.post("/approve/DP-001")
+    assert approved.status_code == 200
+
+    monkeypatch.setattr(
+        "app.api.reverify.run_orchestration_pipeline",
+        lambda **_: _fresh_failing_result(),
+    )
+
+    response = client.post("/reverify/DP-001")
+
+    assert response.status_code == 409
+
+    # File must be restored exactly.
+    assert readme.read_text(encoding="utf-8") == before
+
+    # Stored state must be the pre-attempt (approved, still failing) state.
+    persisted = repository.get_contract("DP-001")
+
+    assert persisted is not None
+    assert persisted.status == "fail"
+    assert persisted.reverified is False
+    assert persisted.approved is True
+
+    # No reverification history may be written.
+    assert history_db.get_history(
+        repository=str(repo.resolve()),
+    ) == []
+
+
+def test_reverify_fails_safely_without_a_matching_fresh_finding(
+    tmp_path: Path,
+    monkeypatch,
+):
+    repo, readme = _prepare_repo_with_fix(tmp_path)
+
+    before = readme.read_text(encoding="utf-8")
+
+    approved = client.post("/approve/DP-001")
+    assert approved.status_code == 200
+
+    empty_result = PipelineResult(
+        contracts=[],
+        fixes=[],
+        reverification=None,
+        summary=VerificationSummary(
+            total=0,
+            passed=0,
+            failed=0,
+            warnings=0,
+        ),
+        trust_score=0.0,
+        trust_score_after=None,
+        elapsed_seconds=0.0,
+    )
+
+    monkeypatch.setattr(
+        "app.api.reverify.run_orchestration_pipeline",
+        lambda **_: empty_result,
+    )
+
+    response = client.post("/reverify/DP-001")
+
+    assert response.status_code == 409
+    assert "could not be matched" in response.json()["detail"]
+
+    assert readme.read_text(encoding="utf-8") == before
+
+    persisted = repository.get_contract("DP-001")
+
+    assert persisted is not None
+    assert persisted.status == "fail"
+    assert persisted.reverified is False
+
+    assert history_db.get_history(
+        repository=str(repo.resolve()),
+    ) == []
+
+
+def test_reverify_rejects_unrelated_pass_at_original_source_location(
+    tmp_path: Path,
+    monkeypatch,
+):
+    repo, readme = _prepare_repo_with_fix(tmp_path)
+    before = readme.read_text(encoding="utf-8")
+
+    approved = client.post("/approve/DP-001")
+    assert approved.status_code == 200
+
+    unrelated_pass = DocumentationContract(
+        id="UNRELATED-PASS",
+        area="runtime_requirements",
+        source="README.md#L42",
+        claim="An unrelated runtime claim",
+        expected="Python >=3.12",
+        actual="Python >=3.12",
+        status="pass",
+        evidence="This different claim is valid.",
+        suggested_fix="",
+        approvalStatus="pending",
+        approved=False,
+        reverified=False,
+    )
+    fresh_result = PipelineResult(
+        contracts=[unrelated_pass],
+        fixes=[],
+        reverification=None,
+        summary=VerificationSummary(
+            total=1,
+            passed=1,
+            failed=0,
+            warnings=0,
+        ),
+        trust_score=100.0,
+        trust_score_after=None,
+        elapsed_seconds=0.0,
+    )
+
+    monkeypatch.setattr(
+        "app.api.reverify.run_orchestration_pipeline",
+        lambda **_: fresh_result,
+    )
+
+    response = client.post("/reverify/DP-001")
+
+    assert response.status_code == 409
+    assert "could not be matched" in response.json()["detail"]
+    assert readme.read_text(encoding="utf-8") == before
+
+    persisted = repository.get_contract("DP-001")
+    assert persisted is not None
+    assert persisted.status == "fail"
+    assert persisted.approved is True
+    assert persisted.reverified is False
+    assert repository.get_all_contracts() != [unrelated_pass]
+    assert history_db.get_history(
+        repository=str(repo.resolve()),
+    ) == []
+
+
+def test_reverify_rolls_back_when_fresh_scan_raises(
+    tmp_path: Path,
+    monkeypatch,
+):
+    repo, readme = _prepare_repo_with_fix(tmp_path)
+
+    before = readme.read_text(encoding="utf-8")
+
+    approved = client.post("/approve/DP-001")
+    assert approved.status_code == 200
+
+    def raise_pipeline(**_):
+        raise RuntimeError("verification exploded")
+
+    monkeypatch.setattr(
+        "app.api.reverify.run_orchestration_pipeline",
+        raise_pipeline,
+    )
+
+    response = client.post("/reverify/DP-001")
+
+    assert response.status_code == 500
+
+    assert readme.read_text(encoding="utf-8") == before
+
+    persisted = repository.get_contract("DP-001")
+
+    assert persisted is not None
+    assert persisted.status == "fail"
+    assert persisted.reverified is False
+    assert persisted.approved is True
+
+    assert history_db.get_history(
+        repository=str(repo.resolve()),
+    ) == []
+
+
+def test_reverify_removes_committed_history_if_persistence_later_fails(
+    tmp_path: Path,
+    monkeypatch,
+):
+    repo, readme = _prepare_repo_with_fix(tmp_path)
+    before = readme.read_text(encoding="utf-8")
+
+    approved = client.post("/approve/DP-001")
+    assert approved.status_code == 200
+
+    fresh_contract = DocumentationContract(
+        id="FRESH-PASS",
+        area="runtime_requirements",
+        source="README.md#L42",
+        claim="Requires Node.js 20+",
+        expected="Node.js >=20",
+        actual="Node.js >=20",
+        status="pass",
+        evidence="The updated documentation matches package.json.",
+        suggested_fix="",
+        approvalStatus="pending",
+        approved=False,
+        reverified=False,
+    )
+    fresh_result = PipelineResult(
+        contracts=[fresh_contract],
+        fixes=[],
+        reverification=None,
+        summary=VerificationSummary(
+            total=1,
+            passed=1,
+            failed=0,
+            warnings=0,
+        ),
+        trust_score=100.0,
+        trust_score_after=None,
+        elapsed_seconds=0.0,
+    )
+
+    monkeypatch.setattr(
+        "app.api.reverify.run_orchestration_pipeline",
+        lambda **_: fresh_result,
+    )
+
+    save_history_run = history_db.save_history_run
+
+    def save_then_raise(**kwargs):
+        save_history_run(**kwargs)
+        raise RuntimeError("failure after history commit")
+
+    monkeypatch.setattr(
+        "app.storage.history_db.save_history_run",
+        save_then_raise,
+    )
+
+    status_before = client.get("/verify/status").json()["trust_score_after"]
+    response = client.post("/reverify/DP-001")
+
+    assert response.status_code == 500
+    assert readme.read_text(encoding="utf-8") == before
+
+    persisted = repository.get_contract("DP-001")
+    assert persisted is not None
+    assert persisted.status == "fail"
+    assert persisted.approved is True
+    assert persisted.reverified is False
+    assert history_db.get_history(
+        repository=str(repo.resolve()),
+    ) == []
+    assert client.get("/verify/status").json()["trust_score_after"] == status_before
+
 
 # ---------------------------------------------------------------------------
 # POST /reject/{id}

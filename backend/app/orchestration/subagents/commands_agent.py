@@ -101,8 +101,14 @@ def _infer_context(text: str, block_start: int) -> str:
     return _DEFAULT_CONTEXT
 
 
-def _find_doc_files(repo: Path) -> list[Path]:
+def _find_doc_files(
+    repo: Path,
+    documentation_paths: list[Path] | None = None,
+) -> list[Path]:
     """Return all Markdown files in the repo root and docs/ subdirectory."""
+    if documentation_paths is not None:
+        return documentation_paths
+
     candidates: list[Path] = []
     for pattern in ("*.md", "*.rst", "docs/*.md", "docs/*.rst"):
         candidates.extend(repo.glob(pattern))
@@ -594,7 +600,10 @@ def _dedup_key(cmd: str) -> str:
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def run(repo_path: str | Path) -> list[DocumentationContract]:
+def run(
+    repo_path: str | Path,
+    documentation_paths: list[Path] | None = None,
+) -> list[DocumentationContract]:
     """Parse and validate all documented commands in *repo_path*.
 
     Parameters
@@ -619,7 +628,7 @@ def run(repo_path: str | Path) -> list[DocumentationContract]:
             f"commands_agent: repo_path {repo!r} is not a directory."
         )
 
-    doc_files = _find_doc_files(repo)
+    doc_files = _find_doc_files(repo, documentation_paths)
 
     seen_commands: set[str] = set()
     contracts: list[DocumentationContract] = []

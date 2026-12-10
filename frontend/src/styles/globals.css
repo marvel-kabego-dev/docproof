@@ -74,16 +74,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .input-shell.error { border-color: rgba(251,113,133,.65); }
 .input-shell input { flex: 1; width: 100%; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 13px; }
 .input-shell input::placeholder { color: #566578; }
+.field-help { color: var(--muted-2); font-size: 11px; line-height: 1.45; }
 .field-error { color: #ff91a4; font-size: 11px; }
 .doc-selector { min-width: 0; margin: 20px 0 0; padding: 0; border: 0; }
 .doc-selector legend { width: 100%; display: flex; justify-content: space-between; margin-bottom: 9px; }
 .doc-selector legend span { color: var(--muted-2); font-weight: 500; }
-.doc-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.doc-option { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 11px; color: #9eabbc; background: #0b131f; border: 1px solid #1e2a3b; border-radius: 9px; font-size: 12px; transition: .15s ease; }
-.doc-option input { position: absolute; opacity: 0; pointer-events: none; }
-.doc-option.selected { color: #e6e8f7; border-color: #494a8a; background: #12162a; }
-.doc-check { width: 17px; height: 17px; display: grid; place-items: center; border: 1px solid #40506a; border-radius: 5px; color: transparent; }
-.doc-option.selected .doc-check { color: white; background: var(--accent); border-color: var(--accent); }
+.documentation-paths { width: 100%; min-height: 96px; padding: 11px 12px; resize: vertical; color: var(--text); background: #0a111b; border: 1px solid #243248; border-radius: 10px; outline: 0; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.documentation-paths:focus { border-color: #6966d6; box-shadow: 0 0 0 3px rgba(109,106,252,.08); }
+.documentation-paths.error { border-color: rgba(251,113,133,.65); }
 .setup-actions { margin-top: 22px; display: flex; justify-content: flex-end; gap: 9px; }
 
 /* Verification */
@@ -399,7 +397,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .setup-page { padding: 30px 18px; }
   .setup-intro h1 { font-size: 42px; }
   .setup-card { padding: 18px; }
-  .doc-options, .coverage-grid, .comparison-grid { grid-template-columns: 1fr; }
+  .coverage-grid, .comparison-grid { grid-template-columns: 1fr; }
   .setup-actions, .approval-actions { flex-direction: column-reverse; }
   .setup-actions .button, .approval-actions .button { width: 100%; }
   .page-heading { flex-direction: column; }

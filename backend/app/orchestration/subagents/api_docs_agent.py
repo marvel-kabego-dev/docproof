@@ -75,8 +75,14 @@ _SKIP_DIRS: frozenset[str] = frozenset(
 )
 
 
-def _find_doc_files(repo: Path) -> list[Path]:
+def _find_doc_files(
+    repo: Path,
+    documentation_paths: list[Path] | None = None,
+) -> list[Path]:
     """Return all Markdown and RST files in the repo tree."""
+    if documentation_paths is not None:
+        return documentation_paths
+
     candidates: list[Path] = []
     for path in repo.rglob("*"):
         if any(part in _SKIP_DIRS for part in path.parts):
@@ -204,11 +210,14 @@ def _endpoint_key(method: str, path: str) -> tuple[str, str]:
 # Scanning helpers
 # ---------------------------------------------------------------------------
 
-def _scan_docs(repo: Path) -> list[_DocEndpoint]:
+def _scan_docs(
+    repo: Path,
+    documentation_paths: list[Path] | None = None,
+) -> list[_DocEndpoint]:
     """Return deduplicated API endpoints declared in documentation."""
     seen: set[tuple[str, str]] = set()
     result: list[_DocEndpoint] = []
-    for doc_file in _find_doc_files(repo):
+    for doc_file in _find_doc_files(repo, documentation_paths):
         try:
             text = doc_file.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -286,6 +295,7 @@ def _build_contract(
 def run(
     repo_path: str | Path,
     backend_path: str | Path | None = None,
+    documentation_paths: list[Path] | None = None,
 ) -> list[DocumentationContract]:
     """Scan *repo_path* docs and cross-reference against *backend_path* routes.
 
@@ -327,7 +337,7 @@ def run(
         # that lives in a separate directory / repo).
         backend = Path(backend_path).resolve()
 
-    doc_endpoints = _scan_docs(repo)
+    doc_endpoints = _scan_docs(repo, documentation_paths)
     impl_endpoints = _scan_impl(backend) if backend is not None else []
 
     # Build a lookup: normalised key → ImplEndpoint

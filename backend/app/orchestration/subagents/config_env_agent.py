@@ -120,8 +120,14 @@ def _parse_env_example(repo: Path) -> dict[str, str]:
 # Documentation scanner
 # ---------------------------------------------------------------------------
 
-def _find_doc_files(repo: Path) -> list[Path]:
+def _find_doc_files(
+    repo: Path,
+    documentation_paths: list[Path] | None = None,
+) -> list[Path]:
     """Return Markdown and RST files from repo root and docs/ directory."""
+    if documentation_paths is not None:
+        return documentation_paths
+
     candidates: list[Path] = []
     for pattern in ("*.md", "*.rst", "docs/*.md", "docs/*.rst"):
         candidates.extend(repo.glob(pattern))
@@ -144,10 +150,13 @@ def _extract_doc_keys(text: str) -> set[str]:
     return keys
 
 
-def _scan_docs(repo: Path) -> dict[str, tuple[str, int]]:
+def _scan_docs(
+    repo: Path,
+    documentation_paths: list[Path] | None = None,
+) -> dict[str, tuple[str, int]]:
     """Return mapping key → (source_ref, line_no) for keys found in docs."""
     found: dict[str, tuple[str, int]] = {}
-    for doc_file in _find_doc_files(repo):
+    for doc_file in _find_doc_files(repo, documentation_paths):
         try:
             text = doc_file.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -284,7 +293,10 @@ def _build_contract(
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def run(repo_path: str | Path) -> list[DocumentationContract]:
+def run(
+    repo_path: str | Path,
+    documentation_paths: list[Path] | None = None,
+) -> list[DocumentationContract]:
     """Scan *repo_path* and return a list of DocumentationContracts.
 
     Parameters
@@ -309,7 +321,7 @@ def run(repo_path: str | Path) -> list[DocumentationContract]:
         )
 
     declared_keys = _parse_env_example(repo)   # key → default value
-    doc_refs = _scan_docs(repo)                # key → (source_ref, line_no)
+    doc_refs = _scan_docs(repo, documentation_paths)  # key → (source_ref, line_no)
     src_refs = _scan_source(repo)              # key → (source_ref, line_no, snippet)
 
     env_example_rel = ".env.example"

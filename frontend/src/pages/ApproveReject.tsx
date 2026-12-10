@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useContracts } from '../context/ContractsContext';
 import { useToast } from '../context/ToastContext';
@@ -9,20 +10,42 @@ export default function ApproveReject() {
   const navigate = useNavigate();
   const { getContract, approveContract, rejectContract } = useContracts();
   const { addToast } = useToast();
+  const [submitting, setSubmitting] = useState(false);
   const contract = getContract(id);
   if (!contract) return <Navigate to="/contracts" replace />;
   if (contract.status === 'pass') return <Navigate to={`/contracts/${contract.id}`} replace />;
   const contractId = contract.id;
 
-  function reject() {
-    rejectContract(contractId);
-    addToast('Fix rejected — contract marked for future review.', 'error');
-    navigate(`/contracts/${contractId}`, { replace: true });
+  async function reject() {
+    setSubmitting(true);
+    try {
+      await rejectContract(contractId);
+      addToast('Fix rejected.', 'success');
+      navigate(`/contracts/${contractId}`, { replace: true });
+    } catch (error) {
+      addToast(
+        error instanceof Error ? error.message : 'Could not reject the fix.',
+        'error',
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
-  function approve() {
-    approveContract(contractId);
-    addToast('Fix approved! Running re-verification…', 'success');
-    navigate(`/contracts/${contractId}/reverified`, { replace: true });
+
+  async function approve() {
+    setSubmitting(true);
+    try {
+      await approveContract(contractId);
+      addToast('Fix approved. Starting re-verification…', 'success');
+      navigate(`/contracts/${contractId}/reverified`, { replace: true });
+    } catch (error) {
+      addToast(
+        error instanceof Error ? error.message : 'Could not approve the fix.',
+        'error',
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -34,7 +57,7 @@ export default function ApproveReject() {
         <DiffViewer before={contract.claim} after={contract.suggested_fix} />
         <div className="approval-explainer"><strong>What happens after approval?</strong><ol><li>The suggested documentation correction is marked approved.</li><li>DocProof checks the claim against repository evidence again.</li><li>The contract result and Trust Score update only after re-verification succeeds.</li></ol></div>
         <div className="approval-safety"><Icon name="shield" size={14} /> No documentation changes are applied without your approval.</div>
-        <div className="approval-actions"><button className="button button-secondary danger" onClick={reject}><Icon name="x" size={14} /> Reject Fix</button><button className="button button-primary" onClick={approve}>Approve & Re-verify <Icon name="refresh" size={14} /></button></div>
+        <div className="approval-actions"><button className="button button-secondary danger" disabled={submitting} onClick={() => void reject()}><Icon name="x" size={14} /> Reject Fix</button><button className="button button-primary" disabled={submitting} onClick={() => void approve()}>Approve & Re-verify <Icon name="refresh" size={14} /></button></div>
       </section>
     </section>
   );

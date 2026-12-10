@@ -84,11 +84,13 @@ def get_fix(
 def set_verification_context(
     repository_path: str,
     backend_path: Optional[str] = None,
+    documentation: Optional[List[str]] = None,
 ) -> VerificationContext:
     """Remember repository information needed for later reverification."""
     context = VerificationContext(
         repository_path=repository_path,
         backend_path=backend_path,
+        documentation=documentation or [],
     )
 
     db.set_verification_context(context)

@@ -42,6 +42,26 @@ def test_history_database_round_trip():
     }
 
 
+def test_history_run_can_be_removed_during_rollback():
+    saved = history_db.save_history_run(
+        repository="C:/demo-project",
+        branch="main",
+        run_type="reverify",
+        trust_score=100.0,
+        summary={
+            "total": 1,
+            "passed": 1,
+            "failed": 0,
+            "warnings": 0,
+        },
+        run_id="run-rollback-test",
+    )
+
+    history_db.delete_history_run(saved["id"])
+
+    assert history_db.get_history() == []
+
+
 def test_history_endpoint_returns_saved_runs():
     history_db.save_history_run(
         repository="C:/demo-project",

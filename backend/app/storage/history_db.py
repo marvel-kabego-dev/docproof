@@ -67,6 +67,12 @@ def _summary_dict(summary: Any) -> dict:
     return dict(summary)
 
 
+def new_history_run_id() -> str:
+    """Create an ID that can be used to roll back a partially completed save."""
+
+    return "run-" + uuid.uuid4().hex[:12]
+
+
 def _row_to_public(
     row: sqlite3.Row,
     *,
@@ -101,6 +107,7 @@ def save_history_run(
     trust_score: float,
     summary: Any,
     commit_ref: str = "local",
+    run_id: str | None = None,
 ) -> dict:
     """Persist one successful verification or reverification run."""
 
@@ -116,10 +123,7 @@ def save_history_run(
 
     data = _summary_dict(summary)
 
-    run_id = (
-        "run-"
-        + uuid.uuid4().hex[:12]
-    )
+    run_id = run_id or new_history_run_id()
 
     created_at = datetime.now(
         timezone.utc
@@ -179,6 +183,19 @@ def save_history_run(
         },
         "current": True,
     }
+
+
+def delete_history_run(run_id: str) -> None:
+    """Delete one history row, for rolling back a failed multi-step operation."""
+
+    init_db()
+
+    with _connect() as connection:
+        connection.execute(
+            "DELETE FROM history_runs WHERE id = ?",
+            (run_id,),
+        )
+        connection.commit()
 
 
 def get_history(

@@ -68,7 +68,6 @@ export default function VerificationRunning() {
   if (!project.repository) return <Navigate to="/" replace />;
 
   if (verificationMode === 'error') {
-    const isCloneError = verifyError.toLowerCase().includes('clone') || verifyError.toLowerCase().includes('not found') || verifyError.toLowerCase().includes('repository');
     return (
       <main className="verification-page">
         <header className="verification-header">
@@ -78,14 +77,10 @@ export default function VerificationRunning() {
         <section className="verification-content">
           <section className="panel verification-error">
             <span className="error-mark"><Icon name="warning" size={22} /></span>
-            <h1>{isCloneError ? 'Repository Not Found' : 'Verification Failed'}</h1>
-            <p>
-              {isCloneError
-                ? `Could not clone "${project.repository}". Make sure the URL is correct and the repository is public.`
-                : verifyError || 'An unexpected error occurred during verification. Please try again.'}
-            </p>
+            <h1>Verification Failed</h1>
+            <p>{verifyError || 'An unexpected error occurred during verification. Please try again.'}</p>
             <button className="button button-primary" onClick={() => navigate('/', { replace: true })}>
-              Try Another Repository
+              Choose Another Folder
             </button>
           </section>
         </section>
@@ -105,13 +100,13 @@ export default function VerificationRunning() {
           <span className="live-dot" />
           <div>
             <h1>Verifying Documentation</h1>
-            <p>DocProof is cloning and analysing repository evidence against your documentation claims.</p>
+            <p>DocProof is reading your selected local documentation files and checking them against repository evidence.</p>
           </div>
         </div>
         <ProgressIndicator progress={progress} />
 
         <section className="workflow-stage-list panel">
-          <div className={progress >= 8 ? 'complete' : 'active'}><span><Icon name="check" size={14} /></span><div><strong>Cloning Repository</strong><small>Fetching the latest commit from {repoName}.</small></div></div>
+          <div className={progress >= 8 ? 'complete' : 'active'}><span><Icon name="check" size={14} /></span><div><strong>Opening Local Project</strong><small>Reading files from {repoName} as currently checked out.</small></div></div>
           <div className={progress >= 88 ? 'complete' : progress >= 18 ? 'active' : ''}><span><Icon name={progress >= 88 ? 'check' : 'refresh'} size={14} /></span><div><strong>Verifying Repository Claims</strong><small>Comparing claims against code, configuration, and routes.</small></div></div>
           <div className={progress >= 96 ? 'complete' : progress >= 88 ? 'active' : ''}><span><Icon name={progress >= 96 ? 'check' : 'code'} size={14} /></span><div><strong>Generating Evidence</strong><small>Building evidence-backed Documentation Contracts.</small></div></div>
           <div className={progress >= 100 ? 'complete' : progress >= 96 ? 'active' : ''}><span><Icon name={progress >= 100 ? 'check' : 'shield'} size={14} /></span><div><strong>Calculating Trust Score</strong><small>Summarizing verification results across all four areas.</small></div></div>

@@ -10,6 +10,7 @@ import {
 import {
   DEFAULT_BRANCH,
   DEFAULT_DOCUMENTATION,
+  DEMO_DOCUMENTATION,
   DEMO_REPOSITORY,
 } from '../constants';
 import {
@@ -29,8 +30,6 @@ import type {
   VerificationSummary,
 } from '../types';
 import {
-  applyApprovedFix,
-  applyRejectedFix,
   computeAreaScores,
   computeSummary,
   computeTrustScore,
@@ -55,12 +54,12 @@ interface ContractsContextValue {
   areaScores: ReturnType<typeof computeAreaScores>;
   setProject: (project: ProjectSelection) => void;
   useDemoProject: () => void;
-  startVerification: () => void;
+  startVerification: (selection?: ProjectSelection) => void;
   finishVerification: () => void;
   failVerification: () => void;
-  approveContract: (contractId: string) => void;
-  rejectContract: (contractId: string) => void;
-  completeReverification: (contractId: string) => void;
+  approveContract: (contractId: string) => Promise<void>;
+  rejectContract: (contractId: string) => Promise<void>;
+  completeReverification: (contractId: string) => Promise<DocumentationContract>;
   getContract: (contractId?: string) => DocumentationContract | undefined;
   resetDemo: () => void;
   startNewRepository: () => void;
@@ -90,18 +89,21 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
       try { setProject(JSON.parse(saved)); } catch { /* ignore */ }
     }
 
-    // Fetch current contracts from backend
-    getContracts()
-      .then((data) => {
-        if (data.length > 0) setContracts(data);
-      })
-      .catch(() => {});
-
-    // If backend is still running a pipeline, resume polling
     getVerifyStatus()
-      .then(({ status }) => {
+      .then(({ status, error }) => {
+        if (status === 'error') {
+          setVerifyError(error || 'Verification failed.');
+          setContracts([]);
+          setFixes([]);
+          setTrustScoreAfter(null);
+          setVerificationMode('error');
+          return;
+        }
         if (status === 'running') setVerificationMode('running');
         if (status === 'complete') setVerificationMode('complete');
+        return getContracts().then((data) => {
+          if (data.length > 0) setContracts(data);
+        });
       })
       .catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -121,16 +123,20 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
     setProject({
       repository: DEMO_REPOSITORY,
       branch: DEFAULT_BRANCH,
-      documentation: [...DEFAULT_DOCUMENTATION],
+      documentation: [...DEMO_DOCUMENTATION],
     });
   }, []);
 
   // Fire POST /verify immediately when the user confirms a repository so the
   // backend pipeline starts running in parallel with the progress animation.
-  const startVerification = useCallback(() => {
+  const startVerification = useCallback((selection: ProjectSelection = project) => {
+    setVerifyError('');
     setVerificationMode('running');
-    triggerVerification(project).catch(() => {
-      // If the trigger itself fails (network down, etc.) surface the error.
+    triggerVerification(selection).catch((error: unknown) => {
+      setVerifyError(error instanceof Error ? error.message : 'Verification could not be started.');
+      setContracts([]);
+      setFixes([]);
+      setTrustScoreAfter(null);
       setVerificationMode('error');
     });
   }, [project]);
@@ -157,11 +163,18 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
           if (status === 'error') {
             window.clearInterval(poll);
             setVerifyError(error || 'Verification failed.');
+            setContracts([]);
+            setFixes([]);
+            setTrustScoreAfter(null);
             setVerificationMode('error');
           }
         })
         .catch(() => {
           window.clearInterval(poll);
+          setVerifyError('Unable to retrieve verification status from the backend.');
+          setContracts([]);
+          setFixes([]);
+          setTrustScoreAfter(null);
           setVerificationMode('error');
         });
     }, 2000);
@@ -171,59 +184,36 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
     setVerificationMode('error');
   }, []);
 
-  const approveContract = useCallback((contractId: string) => {
-    approveFix(contractId)
-      .then((updated) => {
-        setContracts((current) =>
-          current.map((contract) => (contract.id === contractId ? updated : contract)),
-        );
-      })
-      .catch(() => {
-        // optimistic fallback — mark locally if API failed
-        setContracts((current) =>
-          current.map((contract) =>
-            contract.id === contractId
-              ? { ...contract, approvalStatus: 'approved', approved: true, reverified: false }
-              : contract,
-          ),
-        );
-      });
+  const approveContract = useCallback(async (contractId: string) => {
+    const updated = await approveFix(contractId);
+    setContracts((current) =>
+      current.map((contract) => (contract.id === contractId ? updated : contract)),
+    );
   }, []);
 
-  const rejectContract = useCallback((contractId: string) => {
-    rejectFix(contractId)
-      .then((updated) => {
-        setContracts((current) =>
-          current.map((contract) => (contract.id === contractId ? updated : contract)),
-        );
-      })
-      .catch(() => {
-        setContracts((current) => applyRejectedFix(current, contractId));
-      });
+  const rejectContract = useCallback(async (contractId: string) => {
+    const updated = await rejectFix(contractId);
+    setContracts((current) =>
+      current.map((contract) => (contract.id === contractId ? updated : contract)),
+    );
   }, []);
 
-  const completeReverification = useCallback((contractId: string) => {
+  const completeReverification = useCallback(async (contractId: string) => {
     const beforeScore = computeTrustScore(contracts);
-    reverifyContract(contractId)
-      .then((updatedContract) => {
-        setContracts((current) => {
-          const next = current.map((c) => (c.id === contractId ? updatedContract : c));
-          const run = createCurrentHistoryRun(next, project.branch || DEFAULT_BRANCH, 'api-fix', 'Just now');
-          setHistory((h) => [run, ...h.map((item) => ({ ...item, current: false }))]);
-          return next;
-        });
-        setPreviousScore(beforeScore);
-        setLastVerifiedLabel('Just now');
-      })
-      .catch(() => {
-        // Fallback: apply locally if API unreachable
-        const updated = applyApprovedFix(contracts, contractId);
-        const run = createCurrentHistoryRun(updated, project.branch || DEFAULT_BRANCH, 'api-fix', 'Just now');
-        setPreviousScore(beforeScore);
-        setContracts(updated);
-        setHistory((h) => [run, ...h.map((item) => ({ ...item, current: false }))]);
-        setLastVerifiedLabel('Just now');
-      });
+    const updatedContract = await reverifyContract(contractId);
+    const previousIndex = contracts.findIndex((contract) => contract.id === contractId);
+    const next = contracts.filter(
+      (contract) => contract.id !== contractId && contract.id !== updatedContract.id,
+    );
+    next.splice(previousIndex < 0 ? next.length : Math.min(previousIndex, next.length), 0, updatedContract);
+
+    setContracts(next);
+    const run = createCurrentHistoryRun(next, project.branch || DEFAULT_BRANCH, 'api-fix', 'Just now');
+    setHistory((current) => [run, ...current.map((item) => ({ ...item, current: false }))]);
+    setPreviousScore(beforeScore);
+    setLastVerifiedLabel('Just now');
+
+    return updatedContract;
   }, [contracts, project.branch]);
 
   const getContract = useCallback(
@@ -255,7 +245,7 @@ export function ContractsProvider({ children }: { children: ReactNode }) {
     setProject({
       repository: DEMO_REPOSITORY,
       branch: DEFAULT_BRANCH,
-      documentation: [...DEFAULT_DOCUMENTATION],
+      documentation: [...DEMO_DOCUMENTATION],
     });
   }, []);
 

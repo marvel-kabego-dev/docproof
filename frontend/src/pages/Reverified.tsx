@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useContracts } from '../context/ContractsContext';
+import { useToast } from '../context/ToastContext';
 import Icon from '../components/Icon';
 
 const stages = [
@@ -14,13 +15,18 @@ export default function Reverified() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { getContract, completeReverification, previousScore, score } = useContracts();
-  const contract = getContract(id);
+  const { addToast } = useToast();
+  const [verifiedContract, setVerifiedContract] = useState<ReturnType<typeof getContract>>();
+  const [reverificationError, setReverificationError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const currentContract = getContract(id);
+  const contract = verifiedContract ?? currentContract;
   const [stage, setStage] = useState(0);
   const [complete, setComplete] = useState(Boolean(contract?.reverified));
   const didComplete = useRef(false);
 
   useEffect(() => {
-    if (!contract || contract.reverified || didComplete.current) return;
+    if (!currentContract || currentContract.reverified || didComplete.current) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let current = 0;
     const timer = window.setInterval(() => {
@@ -30,19 +36,53 @@ export default function Reverified() {
         window.clearInterval(timer);
         if (!didComplete.current) {
           didComplete.current = true;
-          completeReverification(contract.id);
-          setComplete(true);
+          completeReverification(currentContract.id)
+            .then((updatedContract) => {
+              setVerifiedContract(updatedContract);
+              setComplete(true);
+              if (updatedContract.id !== currentContract.id) {
+                navigate(`/contracts/${updatedContract.id}/reverified`, { replace: true });
+              }
+            })
+            .catch((error: unknown) => {
+              didComplete.current = false;
+              const message = error instanceof Error
+                ? error.message
+                : 'Could not verify the approved fix.';
+              setReverificationError(message);
+              addToast(`Re-verification failed: ${message}`, 'error');
+            });
         }
       }
     }, reduced ? 90 : 460);
     return () => window.clearInterval(timer);
-  }, [completeReverification, contract]);
+  }, [addToast, attempt, completeReverification, currentContract, navigate]);
+
+  function retryReverification() {
+    didComplete.current = false;
+    setReverificationError('');
+    setStage(0);
+    setAttempt((current) => current + 1);
+  }
 
   if (!contract) return <Navigate to="/contracts" replace />;
 
   return (
     <section className="reverify-page page-stack">
-      {!complete ? (
+      {reverificationError ? (
+        <section className="panel reverify-progress" role="alert">
+          <span className="reverify-spinner"><Icon name="x" size={24} /></span>
+          <div>
+            <span className="eyebrow">Re-verification failed</span>
+            <h1>The fix has not been confirmed.</h1>
+            <p>{reverificationError}</p>
+          </div>
+          <div className="result-actions">
+            <button className="button button-primary" onClick={retryReverification}>Try again</button>
+            <button className="button button-secondary" onClick={() => navigate(`/contracts/${contract.id}`)}>Back to Contract</button>
+          </div>
+        </section>
+      ) : !complete ? (
         <section className="panel reverify-progress">
           <span className="reverify-spinner"><Icon name="refresh" size={24} /></span>
           <div><span className="eyebrow">Re-verification in progress</span><h1>Checking the approved documentation fix</h1><p>DocProof is comparing the updated claim with repository evidence again.</p></div>

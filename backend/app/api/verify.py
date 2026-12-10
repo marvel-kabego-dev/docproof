@@ -4,12 +4,16 @@ import threading
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
 from app.core.models import ProjectSelection
 from app.orchestration.pipeline import run as run_orchestration_pipeline
 from app.storage import history_db, repository
+from app.verification.documentation_sources import (
+    DocumentationSelectionError,
+    resolve_documentation_paths,
+)
 
 router = APIRouter()
 
@@ -29,7 +33,7 @@ _trust_score_after: Optional[float] = None
 # Resolved at import time so the demo path works regardless of the CWD.
 _SAMPLE_REPO_PATH = Path(__file__).resolve().parents[3] / "sample_repo"
 
-# The sentinel the frontend sends when the user clicks "Try Demo Repository".
+# The sentinel the frontend sends when the user clicks "Try Demo Project".
 _DEMO_SENTINEL = "sample_repo"
 
 
@@ -50,16 +54,26 @@ def _get_state() -> tuple[_VerifyState, str, Optional[float]]:
         return _state, _state_error, _trust_score_after
 
 
+def set_reverification_score(score: float) -> None:
+    """Publish a post-fix score after a successful disk-backed re-verification."""
+
+    global _trust_score_after
+    with _state_lock:
+        _trust_score_after = score
+
+
 def _run_pipeline_in_background(
     repository_path: Path,
     backend_path: Optional[Path],
     project: ProjectSelection,
+    documentation: list[str],
 ) -> None:
     """Execute the full orchestration pipeline in a background thread."""
     try:
         result = run_orchestration_pipeline(
             repo_path=repository_path,
             backend_path=backend_path,
+            documentation=documentation,
         )
 
         repository.replace_contracts(result.contracts)
@@ -67,6 +81,7 @@ def _run_pipeline_in_background(
         repository.set_verification_context(
             repository_path=str(repository_path),
             backend_path=str(backend_path) if backend_path is not None else None,
+            documentation=documentation,
         )
         history_db.save_history_run(
             repository=str(repository_path),
@@ -76,7 +91,7 @@ def _run_pipeline_in_background(
             summary=result.summary,
         )
 
-        _set_state("complete", trust_score_after=result.trust_score_after)
+        _set_state("complete")
 
     except Exception as exc:  # noqa: BLE001
         _set_state("error", error=str(exc))
@@ -89,27 +104,50 @@ def trigger_verification(project: ProjectSelection) -> JSONResponse:
     * ``sample_repo`` (the demo sentinel) → run the real pipeline against the
       bundled sample repository immediately in a background thread.
     * A resolvable local directory → same background-thread execution.
-    * Anything else (e.g. a GitHub URL) → queued (202) until clone support
-      is implemented.
+    * Invalid paths and GitHub URLs → a client error with an actionable detail.
     """
     global _state
 
     # Resolve demo sentinel to the bundled sample_repo directory.
     repo_str = project.repository.strip()
+    if not repo_str:
+        detail = "Enter a local directory path accessible to the backend."
+        _set_state("error", error=detail)
+        raise HTTPException(
+            status_code=422,
+            detail=detail,
+        )
+
     if repo_str == _DEMO_SENTINEL or repo_str == str(_SAMPLE_REPO_PATH):
         repository_path = _SAMPLE_REPO_PATH
     else:
-        repository_path = Path(repo_str).resolve()
+        repository_path = Path(repo_str).expanduser().resolve()
 
-    # Remote / non-existent path — not yet supported.
     if not repository_path.is_dir():
-        return JSONResponse(
-            status_code=202,
-            content={
-                "status": "verification_queued",
-                "repository": project.repository,
-            },
+        detail = (
+            f"'{project.repository}' is not a local directory accessible "
+            "to the backend. Enter a local folder path; GitHub URLs are "
+            "not supported."
         )
+        _set_state("error", error=detail)
+        raise HTTPException(
+            status_code=422,
+            detail=detail,
+        )
+
+    try:
+        selected_paths = resolve_documentation_paths(
+            repository_path,
+            project.documentation,
+        )
+    except DocumentationSelectionError as exc:
+        _set_state("error", error=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    documentation = [
+        str(path.relative_to(repository_path))
+        for path in selected_paths or []
+    ]
 
     # Locate backend directory for API-docs agent.
     backend_path: Optional[Path] = repository_path / "backend"
@@ -121,7 +159,7 @@ def trigger_verification(project: ProjectSelection) -> JSONResponse:
 
     thread = threading.Thread(
         target=_run_pipeline_in_background,
-        args=(repository_path, backend_path, project),
+        args=(repository_path, backend_path, project, documentation),
         daemon=True,
     )
     thread.start()
@@ -131,11 +169,10 @@ def trigger_verification(project: ProjectSelection) -> JSONResponse:
     import sys
     if "pytest" in sys.modules:
         thread.join()
-        state, error, tsa = _get_state()
+        state, error, _ = _get_state()
         if state == "complete":
             contracts = repository.get_all_contracts()
             fixes = repository.get_all_fixes()
-            context = repository.get_verification_context()
             from app.verification.trust_score import calculate_trust_score
             from app.orchestration.pipeline import _build_summary  # noqa: PLC2701
             summary = _build_summary(contracts)
@@ -147,10 +184,12 @@ def trigger_verification(project: ProjectSelection) -> JSONResponse:
                     "repository": project.repository,
                     "contracts": [c.model_dump() for c in contracts],
                     "fixes": [f.model_dump() for f in fixes],
-                    "reverification": {"contracts": [], "stub_count": 0},
+                    "reverification": None,
                     "summary": summary.model_dump(),
                     "trust_score": float(trust_score),
-                    "trust_score_after": float(tsa) if tsa is not None else float(trust_score),
+                    # No post-fix score exists until a real approved fix is
+                    # applied and re-verified from disk.
+                    "trust_score_after": None,
                     "elapsed_seconds": 0.0,
                 },
             )
@@ -178,7 +217,8 @@ def verification_status() -> dict:
     dict with keys:
         status            – "idle" | "running" | "complete" | "error"
         error             – non-empty string when status == "error"
-        trust_score_after – float or null
+        trust_score_after – null until a real approved fix is applied and
+                            re-verified against the changed repository
     """
     state, error, tsa = _get_state()
     return {

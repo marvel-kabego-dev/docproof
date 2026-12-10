@@ -5,8 +5,8 @@ export const APP_TAGLINE = 'Your code has tests. Your documentation should too.'
 // The backend resolves this sentinel to the bundled sample_repo directory.
 export const DEMO_REPOSITORY = 'sample_repo';
 export const DEFAULT_BRANCH = 'main';
-export const DEFAULT_DOCUMENTATION = ['README.md', 'docs/setup.md', 'docs/api.md'];
-export const AVAILABLE_DOCUMENTATION = ['README.md', 'docs/setup.md', 'docs/api.md', '.env.example'];
+export const DEFAULT_DOCUMENTATION = ['README.md'];
+export const DEMO_DOCUMENTATION = ['README.md', 'docs/api.md'];
 
 export const AREA_LABELS: Record<VerificationArea, string> = {
   runtime_requirements: 'Runtime Requirements',
