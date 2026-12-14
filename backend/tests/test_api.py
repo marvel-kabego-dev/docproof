@@ -1,34 +1,80 @@
-"""API integration tests for all Milestone 1 endpoints.
+"""API integration tests for the legacy global routes.
 
-Uses FastAPI's synchronous TestClient throughout.
-The in-memory store is reseeded before every test via the autouse fixture,
-so tests are fully independent of execution order.
+Uses FastAPI's synchronous TestClient throughout. The autouse fixture stores one
+completed seed run in ``history_db`` and makes it the latest run, so the legacy
+adapters have deterministic run-scoped data and tests are independent of
+execution order.
 
 Implementation requirements this file encodes:
-  - store.reset() must restore the full original seed dataset, not just clear it.
+  - Legacy global routes resolve the latest stored run; they do not use a
+    separate in-memory store.
   - POST /approve/{id} and POST /reject/{id} return the updated DocumentationContract.
 """
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api import verify as verify_api
 from app.core.models import (
     DocumentationContract,
     FixSuggestion,
     VerificationSummary,
 )
+from app.core.run_record import create_run_record
 from app.main import app
 from app.orchestration.pipeline import PipelineResult
 from app.storage import db as store
-from app.storage import history_db, repository
+from app.storage import history_db, repository, run_state
+from app.verification.coverage import build_coverage
+from app.verification.trust_score import calculate_trust_score
 
 
 @pytest.fixture(autouse=True)
 def reseed_store():
-    """Reseed the in-memory store before every test."""
-    store.reset()
+    """Create one stored seed run before every legacy-route test."""
+
+    history_db.clear_history()
+    run_state.clear()
+    verify_api.reset_state()
+
+    contracts = store.seed_contracts()
+    summary = VerificationSummary(
+        total=len(contracts),
+        passed=sum(1 for c in contracts if c.status == "pass"),
+        failed=sum(1 for c in contracts if c.status == "fail"),
+        warnings=sum(1 for c in contracts if c.status == "warning"),
+    )
+    coverage = build_coverage(
+        contracts,
+        documentation=[],
+        scope="repository_default",
+    )
+    created = datetime.now(timezone.utc)
+
+    record = create_run_record(
+        run_id="run-test-seed",
+        repository_path=Path(__file__).resolve().parents[2],
+        documentation=[],
+        documentation_scope="repository_default",
+        status="completed",
+        summary=summary,
+        trust_score=calculate_trust_score(contracts),
+        coverage=coverage,
+        created_at=created,
+        finished_at=created,
+    )
+
+    history_db.save_run_record(record, branch="main", run_type="verify")
+    history_db.save_contracts(record.run_id, contracts)
+    run_state.set_latest_run_id(record.run_id)
+
     yield
+
+    history_db.clear_history()
+    run_state.clear()
+    verify_api.reset_state()
 
 
 client = TestClient(app)
@@ -829,7 +875,7 @@ def test_reverify_approved_verified_contract_accepts_request(
 
     assert approve_response.status_code == 200
 
-    from app.api import reverify as reverify_api
+    from app.runs import reverification as reverify_api
 
     original_pipeline = reverify_api.run_orchestration_pipeline
     pipeline_documentation: list[str] | None = None
@@ -924,7 +970,7 @@ def test_reverify_rolls_back_when_fresh_scan_still_fails(
     assert approved.status_code == 200
 
     monkeypatch.setattr(
-        "app.api.reverify.run_orchestration_pipeline",
+        "app.runs.reverification.run_orchestration_pipeline",
         lambda **_: _fresh_failing_result(),
     )
 
@@ -976,7 +1022,7 @@ def test_reverify_fails_safely_without_a_matching_fresh_finding(
     )
 
     monkeypatch.setattr(
-        "app.api.reverify.run_orchestration_pipeline",
+        "app.runs.reverification.run_orchestration_pipeline",
         lambda **_: empty_result,
     )
 
@@ -1038,7 +1084,7 @@ def test_reverify_rejects_unrelated_pass_at_original_source_location(
     )
 
     monkeypatch.setattr(
-        "app.api.reverify.run_orchestration_pipeline",
+        "app.runs.reverification.run_orchestration_pipeline",
         lambda **_: fresh_result,
     )
 
@@ -1074,7 +1120,7 @@ def test_reverify_rolls_back_when_fresh_scan_raises(
         raise RuntimeError("verification exploded")
 
     monkeypatch.setattr(
-        "app.api.reverify.run_orchestration_pipeline",
+        "app.runs.reverification.run_orchestration_pipeline",
         raise_pipeline,
     )
 
@@ -1136,18 +1182,18 @@ def test_reverify_removes_committed_history_if_persistence_later_fails(
     )
 
     monkeypatch.setattr(
-        "app.api.reverify.run_orchestration_pipeline",
+        "app.runs.reverification.run_orchestration_pipeline",
         lambda **_: fresh_result,
     )
 
-    save_history_run = history_db.save_history_run
+    save_contracts = history_db.save_contracts
 
-    def save_then_raise(**kwargs):
-        save_history_run(**kwargs)
-        raise RuntimeError("failure after history commit")
+    def save_then_raise(*args, **kwargs):
+        save_contracts(*args, **kwargs)
+        raise RuntimeError("failure after contracts commit")
 
     monkeypatch.setattr(
-        "app.storage.history_db.save_history_run",
+        "app.storage.history_db.save_contracts",
         save_then_raise,
     )
 
@@ -1213,7 +1259,7 @@ def test_reject_persists_across_requests():
 
 
 def test_approve_then_reject_is_independent():
-    """store.reset() in the fixture means this test always starts fresh."""
+    """The fixture seeds a fresh completed run for every test."""
     body = client.post("/reject/DP-001").json()
 
     assert body["approvalStatus"] == "rejected"

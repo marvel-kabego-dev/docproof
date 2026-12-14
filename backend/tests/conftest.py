@@ -2,6 +2,10 @@
 
 import pytest
 
+from app.api import verify as verify_api
+from app.runs import execution
+from app.storage import run_state
+
 
 @pytest.fixture(autouse=True)
 def isolate_history_database(
@@ -21,3 +25,19 @@ def isolate_history_database(
     )
 
     yield
+
+
+@pytest.fixture(autouse=True)
+def use_synchronous_run_executor():
+    """Run verification inline instead of relying on pytest detection."""
+
+    previous = execution.get_executor()
+    execution.set_executor(execution.SynchronousExecutor())
+    run_state.clear()
+    verify_api.reset_state()
+
+    yield
+
+    execution.set_executor(previous)
+    run_state.clear()
+    verify_api.reset_state()

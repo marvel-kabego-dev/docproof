@@ -627,3 +627,330 @@ trusted. Detailed errors remain available only in the internal model.
 - Run records are not persisted yet (A2), not exposed through a run-scoped API
   (A3/A4), and not restored after restart (A6).
 - Existing history rows are unchanged; no migration is part of A1.
+
+## Roadmap A2 — versioned run-scoped SQLite storage
+
+### Task
+
+Add SQLite tables for `runs`, `contracts`, and `fixes` linked by `run_id` in
+`backend/app/storage/history_db.py`, store the A1 `RunRecord` fields needed to
+restore a completed run, record fix approval/rejection state, and introduce
+schema versioning plus a migration from the previous history schema.
+
+### Changes made
+
+- `backend/app/storage/history_db.py`
+  - Added `SCHEMA_VERSION = 2` and `PRAGMA user_version` migration handling.
+    Version 0 is upgraded through the run-scoped schema; version 1 gets a
+    corrective migration for compatibility rows whose documentation scope was
+    not recorded. A database whose version is newer than the code supports
+    fails explicitly instead of being modified.
+  - Added the run-scoped `runs` table with `run_id` primary key plus internal
+    repository path, redacted label, revision, documentation scope, status,
+    error, summary, trust score, coverage, and created/finished timestamps.
+    Two compatibility columns (`branch`, `run_type`) keep the existing history
+    view working during the transition.
+  - Added `contracts` and `fixes` tables with composite `(run_id, contract_id)`
+    primary keys, foreign keys to `runs`, cascade deletes, and per-run indexes.
+    Contracts store result and approval fields; fixes store the suggestion plus
+    `approval_status` and `decided_at` human-decision fields.
+  - The 0 → 1 migration creates the new tables and copies existing
+    `history_runs` rows into `runs`. Legacy scope, coverage, and documentation
+    were never recorded, so the migrated records use
+    `documentation_scope: "unknown"`, empty documentation, and absent coverage.
+    The original `history_runs` table and rows are retained.
+  - Added `save_run_record()` / `get_run_record()` for complete run records.
+    Re-saving a run updates its lifecycle/result fields without deleting child
+    rows.
+  - Added `save_contracts()` / `get_contracts()` / `get_contract()` and
+    `set_contract_approval()`.
+  - Added `save_fixes()` / `get_fixes()` / `get_fix()`, plus
+    `set_fix_approval()` / `get_fix_approval()`. Re-saving fixes for a run
+    preserves existing decisions for contract IDs that still have a fix.
+  - Child writes raise `ValueError` for an unknown `run_id`.
+  - The existing `save_history_run()`, `get_history()`, `get_latest_branch()`,
+    `delete_history_run()`, and `clear_history()` entry points now read and
+    write the `runs` table. The legacy response fields remain unchanged, but
+    `repository` in both save results and history rows now contains the
+    redacted folder label rather than the absolute path; the legacy "current"
+    flag marks the newest completed run.
+  - `get_history()` returns only completed runs with stored score and summary.
+    Its repository filter still matches the internal absolute path.
+  - Malformed JSON in persisted records raises an explicit `ValueError`
+    instead of silently appearing as default/empty data.
+  - Connections now use a transaction context manager that commits, rolls back
+    on error, and closes. Foreign keys are enabled per connection.
+- `backend/tests/test_history_storage.py` (new)
+  - Verifies a fresh database is created directly at the current version with
+    the three run-scoped tables and no legacy table.
+  - Verifies run-record and contract round trips, per-run isolation for
+    contracts and fixes, contract/fix approval decisions, preservation of
+    decisions when fixes are regenerated, unknown-run rejection, and cascade
+    deletion.
+  - Verifies a version-0 fixture database upgrades: `user_version` advances,
+    legacy `history_runs` rows remain, history is readable in newest-first
+    order with the old summary/score/branch/revision fields, and migrated rows
+    load as `RunRecord` values with unknown scope, empty documentation, and
+    absent coverage.
+  - Verifies the version-1→2 migration marks legacy compatibility rows with no
+    saved documentation as unknown without changing records that do have a
+    selected documentation list.
+  - Verifies a migrated database accepts new run-scoped rows.
+  - Covers redacted history labels, exclusion of failed runs even when they
+    contain partial results, and explicit errors for malformed JSON in run
+    records and public history.
+- `backend/tests/fixtures/history_schema_v0.db` (new)
+  - Version-0 SQLite database containing two historical `history_runs` rows,
+    used by the upgrade test.
+
+### Behavior and scope
+
+The storage layer is now run-scoped, but the API and frontend are not wired to
+it yet. Current verification and re-verification still keep live contracts,
+fixes, and coverage in process memory, and the compatibility history path still
+writes summary/score rows. Consequently, restart-safe restoration of a completed
+run through the API remains A4/A6 work.
+
+Existing history rows are preserved by the migration. Old rows cannot gain scope
+or coverage that was never recorded; their scope is explicitly marked
+`unknown` until new run records provide it. The legacy history response exposes
+only the redacted repository label, while repository filtering continues to
+use the stored internal path. Failed, pending, or running records are excluded
+from the compatibility history list.
+
+### Validation
+
+- Focused storage tests: **20 passed** (`python -m pytest
+  tests/test_history_storage.py -q`).
+- History plus storage tests: **24 passed**
+  (`python -m pytest tests/test_history.py tests/test_history_storage.py -q`).
+- Full backend suite: **678 passed** (`python -m pytest -q`).
+
+### Gaps left for later roadmap tasks
+
+- No API route exposes run-scoped access to `runs`, `contracts`, or `fixes`
+  yet; the compatibility `/history` route reads summary rows from `runs` only.
+  Run-scoped endpoints are A4 onward.
+- The legacy history list excludes failed, pending, and running runs; the
+  run-scoped history/list behavior will be defined with A3/A4/A7.
+- Migrated legacy rows keep their original `history_runs` copy; the old table is
+  intentionally not dropped, but it is no longer the source for `get_history`.
+- Legacy rows have unknown documentation scope and no coverage, and the
+  migration does not attempt to reconstruct them.
+- Contract IDs are unique within a run; the database does not enforce global
+  uniqueness, which matches the run-scoped identity model.
+
+## A4a — Run-scoped API and per-run live storage
+
+### Execution model finding
+
+Before A4a, `POST /verify` started the pipeline in a daemon background thread
+and returned `202`, except under pytest where the handler detected
+`"pytest" in sys.modules`, joined the thread, and returned a completed `200`.
+A4a keeps the non-blocking background execution model (no worker pool, queue,
+or cancellation) and records it in ADR 0001. The pytest-specific join was
+replaced by an injectable executor in `backend/app/runs/execution.py`.
+Production uses `ThreadExecutor`; tests install `SynchronousExecutor`.
+
+`POST /runs` persists a `RunRecord` with status `running` before submitting the
+pipeline, then returns `202` with `Location: /runs/{run_id}`. `GET
+/runs/{run_id}` is authoritative for progress and result. A pipeline failure is
+recorded on the run with status `failed`; public output exposes only the safe
+redacted error message from `RunRecord.to_public_dict()`.
+
+### Storage and API changes
+
+- Added `backend/app/api/runs.py` with:
+  - `POST /runs`
+  - `GET /runs` (`status` and `limit` filters, default completed)
+  - `GET /runs/{run_id}`
+  - `GET /runs/{run_id}/contracts`
+  - `GET /runs/{run_id}/contracts/{contract_id}`
+  - `GET /runs/{run_id}/fixes`
+  - `GET /runs/{run_id}/trust-score`
+- Added `backend/app/runs/service.py` for validation, run creation, execution,
+  contract/fix ID collision handling, and successor-run persistence.
+  - Exact duplicate contracts/fixes are deduplicated.
+  - Non-identical ID collisions fail the run explicitly instead of overwriting.
+  - Validation errors return `422` before any run row is written.
+- Added `backend/app/api/legacy.py` and rewired the global routes to resolve
+  the latest run once through `backend/app/storage/run_state.py`, then read or
+  write the same `history_db` rows:
+  - `GET /contracts`, `GET /contracts/{id}`, `GET /fixes`, `GET /trust-score`
+    return `404` when no run exists.
+  - `POST /approve/{id}` and `POST /reject/{id}` update only the latest run's
+    contract approval state.
+  - `POST /reverify/{id}` reads contract/fix/context from the resolved run,
+    applies and verifies the fix as before, then persists a successor run and
+    makes it the latest run. Origin run results remain unchanged.
+  - `GET /verify/status` reports the latest run status; before any run it keeps
+    the existing `idle`/validation-error behavior required by the current
+    frontend polling flow. This is the documented exception to the legacy
+    "no run returns 404" adapter rule.
+- `backend/app/storage/history_db.py` gained `get_run_type()` and
+  `list_run_records()` for run listing and distinguishing re-verification
+  successors. No schema version change was made in A4a.
+- `backend/app/storage/repository.py` is now a compatibility facade over the
+  latest run in `history_db` rather than an in-memory store.
+- `backend/app/storage/db.py` is now an immutable seed fixture module used by
+  legacy unit tests; `backend/app/main.py` no longer seeds a live store.
+- `backend/app/storage/run_state.py` holds the process-local latest-run pointer
+  and verification context. Results are not stored there.
+
+### Tests
+
+- Added `backend/tests/test_run_scoped_api.py` covering:
+  - running state persisted before execution, `202` + `Location`, and async
+    completion via a manual executor;
+  - canonical read routes;
+  - isolation between two runs on different projects;
+  - independent `(run_id, contract_id)` state across two runs;
+  - `404` unknown run/contract and `422` validation with no run created;
+  - failed-run durable identity and safe public error;
+  - public run/listing views omitting absolute paths;
+  - exact-duplicate deduplication and conflicting-ID run failure;
+  - legacy no-run `404`s, frontend-facing legacy flow, and re-verification
+    successor becoming latest.
+- Updated `backend/tests/conftest.py` to inject the synchronous executor and
+  reset process-local state per test.
+- Updated `backend/tests/test_api.py` to create a stored seed run per test and
+  to simulate re-verification persistence failure through
+  `history_db.save_contracts`.
+
+### Validation
+
+- Focused A4a tests: **13 passed**
+  (`python -m pytest tests/test_run_scoped_api.py -q`).
+- API/history/storage/fix-agent subset: **175 passed**
+  (`python -m pytest tests/test_api.py tests/test_history.py tests/test_history_storage.py tests/test_fix_agent.py -q`).
+- Full backend suite: **691 passed** (`python -m pytest -q`).
+
+### Gaps left for later tasks
+
+- A4b adds canonical approve/reject/reverify routes, the fix lifecycle state
+  machine, stale-target hashes, crash-safe apply/recovery, lineage migration,
+  and `409` handling.
+- A4c adds verified `Link`/`Deprecation` headers and the final compatibility
+  removal plan.
+- A6 restores the latest-run pointer/results across restart and marks zombie
+  running runs as failed with `interrupted`.
+- A7 migrates the frontend to `run_id` and removes the legacy adapters.
+
+## A4b — Canonical fix lifecycle and crash-safe re-verification
+
+### Lifecycle and API
+
+- Added canonical run-scoped decision routes in `backend/app/api/runs.py`:
+  - `POST /runs/{run_id}/contracts/{contract_id}/approve`
+  - `POST /runs/{run_id}/contracts/{contract_id}/reject`
+  - `POST /runs/{run_id}/contracts/{contract_id}/reverify`
+  These routes resolve the exact run, contract, and fix and never fall back to
+  the latest run.
+- Added `backend/app/fixes/lifecycle.py` with the transition table:
+  `proposed -> approved | rejected`, `approved -> applying`,
+  `applying -> confirmed | rolled_back`. Terminal states are `rejected`,
+  `confirmed`, and `rolled_back`. Invalid transitions return `409` with
+  `detail.code = "invalid_transition"` on canonical routes.
+- Contract `approvalStatus` remains separate from fix `lifecycleState`.
+  `FixState`/`get_fix_state()` expose the separate stored metadata. Legacy
+  approve/reject adapters use the same decision logic but still permit seeded
+  contracts without a stored fix to record a decision.
+- Canonical approve/reject return `FixLifecycleResponse`; public lifecycle and
+  successor responses never contain absolute repository paths.
+- `POST /runs/{run_id}/contracts/{contract_id}/reverify` returns `202` with
+  `successor_run_id`, `origin_run_id`, `target_contract_id`, and
+  `Location: /runs/{successor_run_id}`. The transitional
+  `POST /reverify/{contract_id}` runs the same implementation synchronously and
+  keeps the historical completed response shape through A4c.
+
+### Target hashes, apply safety, and recovery
+
+- Fix generation records the SHA-256 hash of the target file's raw bytes
+  (`target_file_hash`) through `attach_target_hashes()`.
+- Approval validates the target (`target_missing` / `stale_target`, both `409`)
+  and captures a baseline hash for migrated legacy fixes that lack one.
+- Re-verification requires `approved`, captures a pre-edit snapshot, records
+  `applying` with `backup_content`, persists a successor run with status
+  `running` and lineage (`origin_run_id`, `target_contract_id`), and only then
+  submits the apply/scan task. A persistence failure while creating the
+  successor marks the fix `rolled_back` without touching the file.
+- `write_fix_snapshot()` re-reads the file and checks its hash against both the
+  snapshot and the expected hash immediately before writing. File writes and
+  restores use raw bytes so platform newline translation cannot corrupt content
+  or invalidate hashes.
+- Execution order is: write fix, fresh scan with the stored documentation
+  scope, match the verified passing contract, compare trust score, persist
+  successor contracts/fixes/run and mark the origin fix `confirmed`. Any scan,
+  matching, or persistence failure restores the snapshot, clears the backup,
+  records the origin fix as `rolled_back`, and records the successor run as
+  `failed` with `reverification_outcome = "rolled_back"` and a safe reason.
+- If restoration of the file snapshot fails, DocProof does not falsely report a
+  successful rollback. The successor is failed with
+  `reverification_outcome = "rollback_failed"`, the origin fix stays
+  `applying`, the backup remains retained, and the reason is
+  `rollback_failed` or `interrupted_restore_failed`. Startup recovery retries
+  restoration without clearing the backup and does not mark it rolled_back
+  unless restoration succeeds.
+- Unexpected execution exceptions are caught by `_execute_safely()` and still
+  record a safe rollback.
+- `recover_interrupted_fixes()` runs during FastAPI lifespan startup. For each
+  `applying` fix it completes confirmation when a completed successor is
+  already `confirmed`; otherwise it restores the backup when available and marks
+  both the fix and any running successor `rolled_back` with reason
+  `interrupted`.
+
+### Schema version 3
+
+- `history_db.SCHEMA_VERSION` is now `3`.
+- `runs` gains `origin_run_id`, `target_contract_id`,
+  `reverification_outcome`, and `reverification_reason`.
+- `fixes` gains `lifecycle_state` (default `proposed`), `lifecycle_reason`,
+  `target_file_hash`, and `backup_content`.
+- `_migrate_v2_to_v3()` uses additive column migration and preserves all
+  existing runs/contracts/fixes. Existing `approved`/`rejected` decisions are
+  copied into `lifecycle_state`; no lineage or hash is invented for old rows.
+- `save_fixes()` preserves existing decisions, lifecycle state, backup, and
+  hash through conflict updates that only refresh suggestion content fields and
+  `COALESCE` the target hash.
+- Added `backend/tests/fixtures/history_schema_v2.db` as the A4a-era fixture.
+- After re-verification confirmation, fresh successor fixes are stored with new
+  hashes and `proposed` state; the successor becomes the latest legacy run
+  pointer without modifying origin results.
+
+### Tests
+
+- Extended `backend/tests/test_run_scoped_api.py` with focused A4b coverage:
+  - canonical reject and approve paths and invalid follow-up transitions;
+  - exact-run scoping with no mutation of another run;
+  - stale and missing target handling at approval and before re-verification;
+  - pre-apply hash recheck using a deferred executor;
+  - successful confirmation with lineage, `Location`, pollable successor
+    outcome, immutable origin results, and no absolute paths;
+  - verification failure and post-edit persistence failure restoring the file
+    and recording rollback;
+  - startup recovery for interrupted `applying` fixes, including a confirmed
+    successor.
+- Extended `backend/tests/test_history_storage.py` with a v2-to-v3 migration
+  test asserting preserved history and approvals.
+- Updated the legacy frontend flow test to expect `409` for `approve` followed
+  by `reject` on the same fix, while verifying the approval is unchanged.
+- Updated `backend/tests/test_api.py` monkeypatch targets from
+  `app.api.reverify.run_orchestration_pipeline` to
+  `app.runs.reverification.run_orchestration_pipeline` after moving the shared
+  implementation out of the legacy adapter.
+
+### Validation
+
+- Focused A4b/run-scoped storage tests: **46 passed**
+  (`python -m pytest tests/test_run_scoped_api.py tests/test_history_storage.py -q`).
+- Full backend suite: **704 passed** (`python -m pytest -q`).
+
+### Gaps left for later tasks
+
+- A4c adds deprecation headers (`Link`/`Deprecation`) and the final legacy
+  compatibility removal plan.
+- Legacy reverify remains synchronous until A4c; the canonical route is
+  asynchronous.
+- A6 still must restore the latest-run pointer/results across restart beyond
+  the A4b `applying` recovery and handle zombie running runs.
+- A7 migrates the frontend to `run_id` and removes the legacy adapters.

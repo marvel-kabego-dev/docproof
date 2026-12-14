@@ -8,14 +8,28 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core import config
-from app.storage import db as store
-from app.api import contracts, verify, approve, reverify, history, trust_score, fix
+from app.runs import reverification
+from app.storage import history_db, run_state
+from app.api import (
+    approve,
+    contracts,
+    fix,
+    history,
+    reverify,
+    runs,
+    trust_score,
+    verify,
+)
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
-    """Seed the in-memory store on startup."""
-    store.reset()
+    """Clear process-local pointers and recover interrupted file applies."""
+
+    run_state.clear()
+    verify.reset_state()
+    history_db.init_db()
+    reverification.recover_interrupted_fixes()
     yield
 
 
@@ -35,6 +49,7 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 # Routers
 # ---------------------------------------------------------------------------
+app.include_router(runs.router)
 app.include_router(contracts.router)
 app.include_router(verify.router)
 app.include_router(approve.router)

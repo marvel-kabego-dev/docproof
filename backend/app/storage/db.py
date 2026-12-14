@@ -1,29 +1,16 @@
-"""In-memory contract store.
+"""Immutable seed fixtures used by legacy unit tests.
 
-This module holds all mutable runtime state for Milestone 1.
-It is the single source of truth for the current contract list.
-
-SEED DATA NOTE
---------------
-_SEED_CONTRACTS contains the same 17 contracts as frontend/src/data/mockData.ts.
-This data exists only so the backend is immediately usable during development
-and demo — it is NOT part of the verification logic.
-
-When POST /verify is implemented with real agents, it will call reset() and
-then populate _contracts with freshly verified data, replacing the seed entirely.
-
-The reset() function restores the full original seed, not just clears the store.
+This module is no longer the live source of truth. Runtime verification
+results live in the per-run SQLite tables in ``history_db``. The seed list
+below mirrors ``frontend/src/data/mockData.ts`` and is retained only as a test
+fixture (for example, ``tests/test_fix_agent.py``).
 """
 from __future__ import annotations
 
 import copy
-from typing import Dict, List, Optional
+from typing import List
 
-from app.core.models import (
-    DocumentationContract,
-    FixSuggestion,
-    VerificationContext,
-)
+from app.core.models import DocumentationContract
 
 # ---------------------------------------------------------------------------
 # Seed data (mirrors frontend/src/data/mockData.ts)
@@ -223,102 +210,22 @@ _SEED: List[DocumentationContract] = [
 ]
 
 # ---------------------------------------------------------------------------
-# Runtime store — mutated by repository operations
+# Seed fixtures (test-only; not used by the live API)
 # ---------------------------------------------------------------------------
 
-_contracts: Dict[str, DocumentationContract] = {}
-_fixes: Dict[str, FixSuggestion] = {}
-_verification_context: VerificationContext | None = None
+def seed_contracts() -> List[DocumentationContract]:
+    """Return deep copies of the historical 17-contract fixture set."""
 
-
-def reset() -> None:
-    """Restore the store to the original seed dataset.
-
-    Called at application startup and by the test fixture before each test.
-    Uses deep copies so mutations during a test never corrupt the seed.
-    """
-    global _contracts, _fixes, _verification_context
-
-    _contracts = {
-        c.id: c.model_copy(deep=True)
-        for c in _SEED
-    }
-
-    _fixes = {}
-    _verification_context = None
-
-
-def replace_contracts(contracts: List[DocumentationContract]) -> None:
-    """Replace the runtime store with freshly verified contracts."""
-    global _contracts
-
-    _contracts = {
-        contract.id: contract.model_copy(deep=True)
-        for contract in contracts
-    }
-
-
-def replace_fixes(
-    fixes: List[FixSuggestion],
-) -> None:
-    """Replace stored fix suggestions with results from the latest run."""
-    global _fixes
-
-    _fixes = {
-        fix.contract_id: fix.model_copy(deep=True)
-        for fix in fixes
-    }
+    return [contract.model_copy(deep=True) for contract in _SEED]
 
 
 def all_contracts() -> List[DocumentationContract]:
-    return list(_contracts.values())
+    """Compatibility alias for the immutable fixture set."""
+
+    return seed_contracts()
 
 
-def get_contract(contract_id: str) -> DocumentationContract | None:
-    return _contracts.get(contract_id)
+def reset() -> None:
+    """Compatibility no-op: the seed fixture is immutable."""
 
-
-def update_contract(contract_id: str, **fields) -> DocumentationContract | None:
-    contract = _contracts.get(contract_id)
-    if contract is None:
-        return None
-    updated = contract.model_copy(update=fields)
-    _contracts[contract_id] = updated
-    return updated
-
-
-def all_fixes() -> List[FixSuggestion]:
-    """Return all fix suggestions from the latest verification run."""
-    return list(_fixes.values())
-
-
-def get_fix(
-    contract_id: str,
-) -> FixSuggestion | None:
-    """Return the fix suggestion associated with a contract."""
-    return _fixes.get(contract_id)
-
-
-def set_verification_context(
-    context: VerificationContext,
-) -> None:
-    """Store repository information needed for later reverification."""
-    global _verification_context
-
-    _verification_context = context.model_copy(
-        deep=True
-    )
-
-
-def get_verification_context() -> VerificationContext | None:
-    """Return context from the most recent local verification run."""
-    if _verification_context is None:
-        return None
-
-    return _verification_context.model_copy(
-        deep=True
-    )
-
-
-# Seed on module import so the app is ready without an explicit startup call.
-reset()
+    return None

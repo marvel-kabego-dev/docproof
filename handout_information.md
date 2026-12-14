@@ -77,7 +77,7 @@ than promise absolute correctness.
 | Claim checking | Four deterministic categories listed above | Broaden claim coverage incrementally, based on evidence and evaluation |
 | Unsupported content | Not enumerated as a claim inventory | Clearly report unsupported or uncheckable candidates without counting them as passes |
 | Branch handling | Branch field is informational; no checkout occurs | Keep checkout responsibility explicit, or add a separately scoped provider/worktree feature |
-| Verification state | Current contracts and run state are primarily in memory | Persist run identity, result, scope, and coverage for restart-safe history |
+| Verification state | The live API stores runs, contracts, fixes, scope, coverage, and scores in versioned SQLite tables keyed by run; a process-local pointer tracks the latest run | Restore the latest-run lookup and results after restart (A6) |
 | AI integration | No IBM Bob or LLM call in the verification pipeline | Optional future discovery aid only; evidence-based checks must remain reviewable |
 | User workflow | Setup, scan, review, approve, apply, re-scan | Make first-run onboarding low-friction and reproducible |
 
@@ -153,13 +153,30 @@ See
   expected/actual information, status, and evidence.
 - A failed contract may have a deterministic `FixSuggestion`.
 - Approval records a human decision; approval by itself does not change a file.
-- Re-verification applies an approved suggestion to the local repository and
-  runs a fresh scan. If the discrepancy cannot be matched to a fresh passing
-  result or persistence fails, the file change is rolled back.
+  The contract's `approvalStatus` stays separate from the fix's mutable
+  lifecycle state.
+- Fix lifecycle transitions are `proposed -> approved | rejected`,
+  `approved -> applying`, and `applying -> confirmed | rolled_back`. Invalid
+  transitions return `409` and do not mutate stored state.
+- Re-verification accepts only an approved fix. It snapshots the target,
+  persists a `running` successor run, records `applying`, applies the change,
+  runs a fresh scan, and then confirms or rolls back. Confirmation and rollback
+  are terminal. A persistence or verification failure restores the file.
+- Each fix records the SHA-256 hash of the target file's raw bytes when the
+  suggestion is generated. The hash is checked again at approval and
+  immediately before the write. A missing target returns `target_missing`; a
+  changed target returns `stale_target`, both as `409`.
+- Interrupted `applying` fixes are recovered at startup: a confirmed successor
+  completes the origin fix, otherwise the snapshot is restored and the fix is
+  marked `rolled_back`.
 - The fix lifecycle is implemented across
   [fix_agent.py](backend/app/orchestration/subagents/fix_agent.py),
   [approval_flow.py](backend/app/fixes/approval_flow.py),
-  [approve.py](backend/app/api/approve.py), and
+  [lifecycle.py](backend/app/fixes/lifecycle.py),
+  [runs/lifecycle.py](backend/app/runs/lifecycle.py),
+  [runs/reverification.py](backend/app/runs/reverification.py),
+  [approve.py](backend/app/api/approve.py),
+  [runs.py](backend/app/api/runs.py), and
   [reverify.py](backend/app/api/reverify.py).
 
 ## 5. Coverage and Trust Score semantics
@@ -204,7 +221,7 @@ Developer checks out/downloads project locally
 Project Setup: local directory + documentation paths + display branch label
         |
         v
-POST /verify -> validate paths -> orchestration pipeline
+POST /runs (or legacy POST /verify) -> validate paths -> persist run as running -> orchestration pipeline
         |
         +--> runtime rules
         +--> command rules
@@ -219,17 +236,34 @@ Contracts + coverage + trust-score summary
 Human reviews a contract and approves or rejects the proposed fix
         |
         v
-POST /reverify/{contract_id}
+POST /runs/{run_id}/contracts/{contract_id}/reverify
+(or transitional POST /reverify/{contract_id})
         |
+        +--> snapshot target + persist running successor run
         +--> apply approved change to local file
         +--> run fresh verification using the stored documentation scope
         +--> keep the change only if the original discrepancy is verified
-        +--> otherwise roll the change back and return an error
+        +--> persist a successor run; origin run results stay unchanged
+        +--> otherwise roll the change back and record rolled_back
 ```
 
-In normal frontend operation the initial verification runs asynchronously;
-the frontend polls `/verify/status`. The tests include a synchronous test
-execution path so API results can be asserted directly.
+`POST /runs` (and the transitional `POST /verify`) persists a run with status
+`running` before submitting the pipeline. In normal operation the pipeline runs
+in a daemon background thread and the request returns `202` with
+`Location: /runs/{run_id}`; the frontend can poll `GET /verify/status` or read
+`GET /runs/{run_id}`. Tests inject a synchronous executor through
+`backend/app/runs/execution.py` instead of relying on pytest detection, and the
+legacy `POST /verify` keeps its completed `200` test response shape.
+
+The canonical `POST /runs/{run_id}/contracts/{contract_id}/reverify` is
+asynchronous: it returns `202` with `successor_run_id`, `origin_run_id`,
+`target_contract_id`, and `Location: /runs/{successor_run_id}`. The successor is
+pollable immediately and reports `reverification_outcome` (`confirmed`,
+`rolled_back`, or `rollback_failed`) when it finishes. A `rollback_failed`
+outcome means file restoration failed: the origin fix remains `applying`, its
+backup is retained, and manual intervention is required. The transitional
+`POST /reverify/{contract_id}` waits for the same operation and keeps the
+historical completed response shape through A4c.
 
 ## 7. Architecture
 
@@ -247,8 +281,10 @@ execution path so API results can be asserted directly.
   `backend/app/verification/`.
 - **Fix flow:** deterministic suggestion generation is separate from the
   safe apply/rollback helpers under `backend/app/fixes/`.
-- **Storage:** contracts, fixes, verification context, and current status are
-  in memory; run history is stored in SQLite.
+- **Storage:** `backend/app/storage/history_db.py` is the source of truth for
+  run records, contracts, fixes, coverage, and scores, all scoped by
+  `(run_id, contract_id)`. `run_state.py` keeps only the process-local latest
+  run pointer and verification context; `db.py` is a test-only seed fixture.
 
 ### Frontend
 
@@ -265,16 +301,42 @@ execution path so API results can be asserted directly.
 
 ### API surface
 
-The primary routes are:
+The chosen run-scoped routes (ADR
+[0001-run-scoped-api.md](docs/adr/0001-run-scoped-api.md)) are:
 
-- `GET /health`
-- `GET /contracts` and `GET /contracts/{contract_id}`
-- `POST /verify` and `GET /verify/status`
-- `GET /fixes`
-- `POST /approve/{contract_id}` and `POST /reject/{contract_id}`
-- `POST /reverify/{contract_id}`
-- `GET /history`
-- `GET /trust-score`
+- `GET /health` — global.
+- `POST /runs` — start a run and return `202` with
+  `Location: /runs/{run_id}`.
+- `GET /runs` — run history list, newest first; defaults to completed runs and
+  accepts `status` and `limit` filters.
+- `GET /runs/{run_id}` — authoritative run status and public detail.
+- `GET /runs/{run_id}/contracts` and
+  `GET /runs/{run_id}/contracts/{contract_id}` — run-scoped reads; an ID from
+  another run returns `404` rather than falling back.
+- `GET /runs/{run_id}/fixes`.
+- `GET /runs/{run_id}/trust-score`.
+- `POST /runs/{run_id}/contracts/{contract_id}/approve` and
+  `POST /runs/{run_id}/contracts/{contract_id}/reject` — exact run-scoped
+  decisions returning the public lifecycle state; invalid transitions return
+  `409`.
+- `POST /runs/{run_id}/contracts/{contract_id}/reverify` — canonical
+  asynchronous re-verification (`202` + successor `Location`). It resolves only
+  the exact run, contract, and fix with no latest-run fallback.
+
+During the transition, the existing global routes remain adapters that resolve
+the most recently created run in the process once, then use the same per-run
+store: `POST /verify`, `GET /verify/status`, `GET /contracts`,
+`GET /contracts/{contract_id}`, `GET /fixes`, `GET /trust-score`,
+`POST /approve/{contract_id}`, `POST /reject/{contract_id}`,
+`POST /reverify/{contract_id}`, and `GET /history`. Data routes return an
+explicit `404` when no run exists in the process rather than seeded or stale
+results; `GET /verify/status` reports `idle` (or the last validation error)
+because the frontend polls it before a run starts. Legacy approve/reject
+delegate to the same lifecycle rules, while still allowing seeded contracts
+without a stored fix to record a decision. Legacy re-verification waits for the
+same crash-safe operation, creates a successor run, which becomes the latest run
+for subsequent adapter calls, and keeps its historical completed response shape.
+No deprecation headers are sent yet (A4c).
 
 The route implementations are in `backend/app/api/`. See
 [main.py](backend/app/main.py) for router registration and application setup.
@@ -314,27 +376,56 @@ is branding, not a model integration.
 
 ## 9. Storage and operational behavior
 
-- The contract/fix repository is an in-memory store. The FastAPI application
-  seeds it at startup; current verification results are not durable across
-  backend restarts.
-- Verification status and coverage are held in process memory. A restart loses
-  the last-run status and coverage.
-- A `RunRecord` model and safe metadata helpers now exist for the planned
-  run-scoped workflow: internal repository path, redacted display label,
-  optional Git `HEAD` revision, documentation scope, lifecycle status/error,
-  results, and timestamps. The model exposes `to_public_dict()` for user-facing
-  output; it omits the internal path, derives the label, withholds detailed
-  errors, and only allows repository-relative documentation paths. The regular
-  `model_dump()` remains an internal representation containing the path and
-  detailed error. No storage table, API route, or frontend path uses this model
-  yet, so current runs remain non-durable and global.
+- The live API no longer seeds a contract store at startup. `POST /runs` (and
+  transitional `POST /verify`) persists a `RunRecord` with status `running` in
+  SQLite before executing the pipeline, then stores contracts, fixes, summary,
+  score, and coverage under that run's ID. Pipeline failures are recorded as
+  `failed` with a safe public error; public run views omit absolute repository
+  paths.
+- A `RunRecord` model and safe metadata helpers provide internal repository path,
+  redacted display label, optional Git `HEAD` revision, documentation scope,
+  lifecycle status/error, results, and timestamps. `to_public_dict()` is the
+  serialization boundary for public output; `model_dump()` remains internal.
+- SQLite has versioned `runs`, `contracts`, and `fixes` tables linked by
+  `run_id`, with primary key `(run_id, contract_id)` for contracts and fixes.
+  `PRAGMA user_version` tracks the schema (currently version 3).
+- Schema v3 adds `origin_run_id`, `target_contract_id`,
+  `reverification_outcome`, and `reverification_reason` to runs; and
+  `lifecycle_state`, `lifecycle_reason`, `target_file_hash`, and
+  `backup_content` to fixes. Migration preserves all existing runs, contracts,
+  fixes, and decisions. Legacy approved/rejected fixes keep their decision in
+  the new lifecycle state; no lineage or hash is invented for old rows.
+- A version-0 history database is migrated by copying its existing
+  `history_runs` rows into `runs` without deleting the original rows.
+  Version-1 compatibility rows with no saved documentation list are migrated to
+  an explicit unknown-scope value. A version-2 fixture covers the A4a-to-A4b
+  upgrade.
+- Startup initializes the schema and recovers interrupted `applying` fixes. A
+  confirmed successor completes the origin fix; otherwise the recorded backup
+  restores the file and the fix is marked `rolled_back` with reason
+  `interrupted`.
+- The canonical run-scoped read routes are implemented. The frontend does not
+  carry a `run_id` yet (A7); transitional global routes resolve the latest run
+  in the process through `run_state.py`. Re-verification creates a successor
+  run and makes it the latest run, so adapter reads follow the fresh result
+  while the origin run's stored results remain unchanged.
+- Restart restoration is not complete yet: the latest-run pointer and
+  verification context are process-local, so after a restart the run data is
+  durable but the legacy adapters do not automatically find it. That is A6.
+- Each run's public view is safe to expose, but persisted internal
+  `repository_path` values remain in SQLite for server-side operation. The
+  legacy history response uses a redacted repository folder label; its optional
+  repository filter still matches the internal absolute path. Migrated legacy
+  records have `documentation_scope: "unknown"` because the old schema did not
+  record which documentation files were checked.
+- Malformed JSON in persisted history records raises an explicit read error
+  rather than being silently replaced with empty/default values.
 - Verification history is stored in SQLite at
   `backend/.docproof/history.db` by default. `DOCPROOF_HISTORY_DB` can override
   the database path.
-- History currently stores summary/score/branch information, not a complete
-  durable snapshot of all contracts and selected documentation scope.
-- The API status tracks the most recent run in that process; it is not a
-  multi-user or multi-run job service.
+- The API still tracks the most recent run per process for legacy adapters; it
+  is not a multi-user or multi-run job service and has no worker pool, queue, or
+  cancellation.
 
 These are material limitations for shared deployments and onboarding history.
 DocProof is currently best treated as a local development/demo tool, not a
@@ -370,10 +461,28 @@ multi-user hosted service.
 - `backend/app/verification/doc_parser.py` — rule-oriented documentation
   parsing helpers.
 - `backend/app/verification/evidence_builder.py` — contract/evidence support.
-- `backend/app/fixes/approval_flow.py` — patch application and rollback.
-- `backend/app/storage/db.py` — in-memory contract/fix/context store.
-- `backend/app/storage/history_db.py` — SQLite run history.
-- `backend/tests/` — API, pipeline, scanner, coverage, fix, and history tests.
+- `backend/app/fixes/approval_flow.py` — patch application, raw-byte writes,
+  target hashing, snapshots, and rollback.
+- `backend/app/fixes/lifecycle.py` — fix lifecycle transition table and domain
+  errors.
+- `backend/app/storage/db.py` — immutable seed fixtures for legacy unit tests
+  (not used by the live API).
+- `backend/app/storage/history_db.py` — versioned SQLite source of truth for
+  runs, contracts, fixes, history rows, and schema migrations.
+- `backend/app/storage/run_state.py` — process-local latest-run pointer and
+  verification context.
+- `backend/app/runs/execution.py` — injectable thread/synchronous executors.
+- `backend/app/runs/service.py` — run validation, creation, execution, and
+  target-hash capture.
+- `backend/app/runs/lifecycle.py` — run-scoped approve/reject decisions.
+- `backend/app/runs/reverification.py` — asynchronous crash-safe
+  re-verification, confirmation/rollback, and startup recovery.
+- `backend/tests/` — API, pipeline, scanner, coverage, fix, history, and
+  storage-migration tests.
+- `backend/tests/fixtures/history_schema_v0.db` — version-0 history database
+  used to test the schema upgrade.
+- `backend/tests/fixtures/history_schema_v2.db` — A4a-era schema database used
+  to test the version-3 upgrade and decision preservation.
 
 ### Frontend paths
 
@@ -452,7 +561,7 @@ npm run build
 
 Latest validation recorded in `technical_findings.md`:
 
-- Backend: 631 tests passed.
+- Backend: 704 tests passed (A4b full suite).
 - Frontend logic: 11 tests passed.
 - TypeScript typecheck: passed.
 - Production build: passed.
@@ -483,8 +592,9 @@ scanner accuracy on arbitrary external projects.
   every format equally.
 - The score formula is deterministic but not calibrated against real-world
   documentation correctness.
-- History does not yet retain complete run scope/results, and current status
-  does not survive a backend restart.
+- Run scope, results, and coverage are stored per run, but the process-local
+  latest-run pointer and verification context do not survive a backend restart
+  yet (A6). The frontend still uses global routes rather than `run_id` (A7).
 - The backend has no authentication or tenant isolation. Do not expose it to
   untrusted networks: verification accepts local paths accessible to the
   backend, and approved re-verification can modify a target file inside the

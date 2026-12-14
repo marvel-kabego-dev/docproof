@@ -80,6 +80,12 @@ CoverageOutcome = Literal[
 
 DocumentationScope = Literal["selected", "repository_default"]
 
+RunDocumentationScope = Literal[
+    "selected",
+    "repository_default",
+    "unknown",
+]
+
 RunStatus = Literal["pending", "running", "completed", "failed"]
 
 PatchType = Literal["doc_edit", "config_edit", "code_edit"]
@@ -87,6 +93,21 @@ PatchType = Literal["doc_edit", "config_edit", "code_edit"]
 ContractResultStatus = Literal["pass", "fail", "warning"]
 
 ApprovalStatus = Literal["pending", "approved", "rejected"]
+
+FixLifecycleState = Literal[
+    "proposed",
+    "approved",
+    "rejected",
+    "applying",
+    "confirmed",
+    "rolled_back",
+]
+
+ReverificationOutcome = Literal[
+    "confirmed",
+    "rolled_back",
+    "rollback_failed",
+]
 
 Severity = Literal["high", "medium", "low"]
 
@@ -130,6 +151,11 @@ class FixSuggestion(BaseModel):
     directly (or review) to resolve the discrepancy detected by the
     verification agent.  ``raw_fix`` holds the same information as plain text
     for consumers that do not want to parse diffs.
+
+    ``lifecycle_state`` tracks the mutable fix workflow separately from the
+    contract's human ``approvalStatus``. ``target_file_hash`` is the SHA-256 of
+    the entire target file's raw bytes captured when the suggestion was
+    generated; it is used to detect stale targets before approval and apply.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -141,6 +167,31 @@ class FixSuggestion(BaseModel):
     description: str
     diff: str
     raw_fix: str
+    lifecycle_state: FixLifecycleState = "proposed"
+    lifecycle_reason: Optional[str] = None
+    target_file_hash: Optional[str] = None
+
+
+class FixState(BaseModel):
+    """Stored lifecycle and decision metadata for one run-scoped fix."""
+
+    run_id: str
+    contract_id: str
+    approval_status: ApprovalStatus
+    lifecycle_state: FixLifecycleState
+    lifecycle_reason: Optional[str] = None
+    target_file_hash: Optional[str] = None
+    decided_at: Optional[datetime] = None
+
+
+class FixLifecycleResponse(BaseModel):
+    """Public lifecycle state for one fix; contains no repository paths."""
+
+    run_id: str
+    contract_id: str
+    approval_status: ApprovalStatus
+    lifecycle_state: FixLifecycleState
+    lifecycle_reason: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +248,7 @@ class RunRecord(BaseModel):
     repository_label: str
     commit_revision: Optional[str] = None
     documentation: List[str] = Field(default_factory=list)
-    documentation_scope: DocumentationScope = "selected"
+    documentation_scope: RunDocumentationScope = "selected"
     status: RunStatus = "pending"
     error: Optional[str] = None
     summary: Optional[VerificationSummary] = None
@@ -205,6 +256,10 @@ class RunRecord(BaseModel):
     coverage: Optional[VerificationCoverage] = None
     created_at: datetime
     finished_at: Optional[datetime] = None
+    origin_run_id: Optional[str] = None
+    target_contract_id: Optional[str] = None
+    reverification_outcome: Optional[ReverificationOutcome] = None
+    reverification_reason: Optional[str] = None
 
     def to_public_dict(self) -> dict:
         """Return a display-safe view that omits the machine path.

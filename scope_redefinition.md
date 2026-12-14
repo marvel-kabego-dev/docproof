@@ -15,7 +15,7 @@
 4. A task is finished only when its **Done when** criterion is verified, not when the code is written.
 5. Do not start tasks from a later phase to "save time" if a dependency is open.
 6. If a task's assumptions contradict the repository's actual state, stop, report the discrepancy, and do not guess.
-7. Tasks marked **[DECISION]** produce a written decision record, not feature code. After presenting the decision record, stop and wait for the user's explicit approval. The agent must never approve its own decision or begin dependent implementation before approval.
+7. Tasks marked **[DECISION]** produce a written decision record, not feature code. After presenting the decision record, stop and wait for the user's explicit approval. A decision is accepted only when the user states so explicitly; the agent never marks one accepted itself and never begins dependent implementation before approval.
 
 ## 1. Non-negotiable rules (apply to every task)
 
@@ -60,10 +60,12 @@ Notation: `Depends on` lists task IDs that must be complete first. `—` means n
 | A1 | Add a `RunRecord` Pydantic model: `run_id`, repository path (full, internal) plus a redacted display label, commit revision if available (e.g. `git rev-parse HEAD`, null otherwise), selected or discovered documentation scope, run status/error, summary/trust score/coverage, and created/finished timestamps | Model exists with serialization tests, including the "no git available" case, empty/error states, and display-label redaction | — |
 | A2 | Add SQLite tables for `runs`, `contracts`, and `fixes` (including approval/rejection state), linked by `run_id`, in `backend/app/storage/history_db.py` (respect `DOCPROOF_HISTORY_DB`). The run record must store status/error, scope, coverage, summary/score, revision, and timestamps needed to restore a completed run. Introduce **schema versioning** (e.g. `PRAGMA user_version`) and a migration step | Fresh-database insert/read-back tested **and** an upgrade test: a database created with the previous schema (kept as a fixture) is migrated with its existing history preserved | A1 |
 | A3 | **[DECISION]** Choose the run-scoped API shape and record it (short ADR in the repo docs). Recommended default: resource-style routes `/runs/{run_id}/...` rather than a `run_id` parameter added to each route, because it makes cross-run mixing structurally harder. The ADR must cover: contract ID uniqueness (per run), fate of the existing global routes (remove, or deprecate and delegate to the latest run), and how the frontend carries `run_id` | ADR is presented to and explicitly approved by the user; then add/merge the decision record and update `handout_information.md` with the chosen route table. Stop after presenting the ADR until approval | A1 |
-| A4 | Implement the run-scoped API per A3 for **the whole lifecycle**: start a run, status, contracts, contract detail, fixes, trust score, approve, reject, re-verify, history list and detail | Every endpoint resolves data only within the given `run_id`; unknown or mismatched IDs return explicit errors | A2, A3 |
-| A5 | Lifecycle integration test: verify → review → approve → re-verify, executed with **two interleaved runs** on different projects | Test proves no contract, fix, approval, or coverage leaks between runs; re-verification uses the stored scope of its own run | A4 |
-| A6 | Restore coverage and results after backend restart. Never derive the selected scope from the project form and attach it to unrelated seeded or stale contracts | Test: complete a run, recreate the app, read identical results through the run-scoped API | A4 |
-| A7 | Persist the documentation scope with each history entry so a score states what it represents; update the frontend to use `run_id` throughout | History API returns scope; UI shows it and no longer depends on a global "latest run" | A4 |
+| A4a | Per-run storage with `history_db.py` as the source of truth; run creation (`POST /runs`) and canonical read routes (`GET /runs`, `GET /runs/{run_id}`, `/runs/{run_id}/contracts`, `/runs/{run_id}/contracts/{contract_id}`, `/runs/{run_id}/fixes`, `/runs/{run_id}/trust-score`); error semantics; ID-uniqueness check; injectable test executor; minimal transitional delegation for **all** existing global routes (including approve/reject/reverify) that resolves the latest run once and uses the same per-run store | Run is persisted as `running` before execution and returns `202` plus `Location`; every read resolves only within its `run_id`; legacy frontend flow still works without a second store or deprecation headers; required isolation, error, ID, public-view, and delegation tests pass | A2, A3 |
+| A4b | Canonical lifecycle routes (approve, reject, reverify); fix state machine (`proposed`/`approved`/`rejected`/`applying`/`confirmed`/`rolled_back`); stale-target hash checks at approval and immediately before apply; crash-safe apply order and startup recovery; lineage migration (`origin_run_id`, `target_contract_id`, successor outcome) with an upgrade test from the previous-schema fixture; `409` handling; asynchronous `202` re-verification with `Location` to the successor run | Results of the origin run remain immutable; only the targeted fix lifecycle changes; invalid transitions and stale/missing targets return explicit `409`; file and database failure paths recover safely; newer schema preserves history | A4a |
+| A4c | Link/deprecation headers on legacy adapters per verified HTTP standards, compatibility tests, and the removal plan for the end of A7 | `Deprecation` and `Link` headers are tested; no unverified `Warning` header; compatibility suite proves adapters resolve one run; removal plan documented | A4b |
+| A5 | Lifecycle integration test: verify → review → approve → re-verify, executed with **two interleaved runs** on different projects | Test proves no contract, fix, approval, or coverage leaks between runs; re-verification uses the stored scope of its own run | A4b |
+| A6 | Restore coverage and results after backend restart. Never derive the selected scope from the project form and attach it to unrelated seeded or stale contracts | Test: complete a run, recreate the app, read identical results through the run-scoped API | A4a |
+| A7 | Persist the documentation scope with each history entry so a score states what it represents; update the frontend to use `run_id` throughout | History API returns scope; UI shows it and no longer depends on a global "latest run" | A4b |
 
 ### Phase D — Measure checker quality (start early, parallel to Phase A)
 
@@ -82,7 +84,7 @@ Notation: `Depends on` lists task IDs that must be complete first. `—` means n
 | B1 | Implement discovery as a pure function following B0, restricted to supported suffixes (`.md`, `.markdown`, `.rst`, `.txt`) | Tested on `sample_repo/` and on a monorepo-style fixture with nested READMEs | B0 |
 | B2 | Implement the exclusion and ignore-file rules from B0 | Tests using a repository containing decoy directories, generated docs, and symlinks (including one escaping the root) | B1 |
 | B3 | UI: show the discovered documentation list for confirmation and editing before the scan | Confirmation step works; user overrides are respected | B2, A7 |
-| B4 | Add a headless CLI, e.g. `docproof verify <path>`, with JSON output and **defined exit codes** (see section 4). It must reuse the same run model and must not expose full absolute paths in default output | CLI tests cover every exit code in the table, including the no-checkable-results case | B2, A4 |
+| B4 | Add a headless CLI, e.g. `docproof verify <path>`, with JSON output and **defined exit codes** (see section 4). It must reuse the same run model and must not expose full absolute paths in default output | CLI tests cover every exit code in the table, including the no-checkable-results case | B2, A4a |
 | B5 | Add clear onboarding text: the user must check out the project locally first; the branch field is informational only | Text present in UI and README | — |
 
 ### Phase C — Responsible claim expansion
@@ -92,7 +94,7 @@ Notation: `Depends on` lists task IDs that must be complete first. `—` means n
 | C1 | Write the claim taxonomy and the evidence source for each candidate category (prioritize setup prerequisites, install/run/build, versions, scripts, environment variables, ports, API endpoints, test commands, config keys, deployment steps) | Spec document reviewed | — |
 | C2 | Add a `Claim` model: run, source file, line, category, checkability, state (`checked`, `unsupported`, `ambiguous`, `not_checked`). Add versioned SQLite storage for claims linked to `run_id`, using a migration that preserves prior run data | Model, migration, and tests exist, including claim serialization and claim read-back for the correct run | C1, A2 |
 | C3 | Extract candidate claims **without verifying them** and store them per run | Inventory is produced and persisted per run for each documentation file | C2 |
-| C3b | Expose the inventory: run-scoped API endpoint (e.g. `/runs/{run_id}/claims`) and a UI view listing claims with file, line, category, and state; filtering by state | Users can see unsupported and ambiguous claims in the UI; API and UI tests exist | C3, A4 |
+| C3b | Expose the inventory: run-scoped API endpoint (e.g. `/runs/{run_id}/claims`) and a UI view listing claims with file, line, category, and state; filtering by state | Users can see unsupported and ambiguous claims in the UI; API and UI tests exist | C3, A4a |
 | C4 | Update coverage so unsupported and ambiguous claims are counted and displayed, and never counted as passes; keep the Trust Score formula semantics explicit | Coverage and score tests prove no pass inflation | C3, C3b |
 | C5 | Add new categories **one at a time** using the cycle in section 5 | Each category passes its thresholds (D3) on the holdout before promotion | D3, C4 |
 
@@ -101,8 +103,8 @@ Notation: `Depends on` lists task IDs that must be complete first. `—` means n
 | ID | Task | Done when | Depends on |
 |---|---|---|---|
 | E1 | Benchmark small, medium, and large repositories; define time and memory budgets | Numbers recorded in the repository docs | D1 |
-| E2 | Add scan limits, cancellation, progress reporting, bounded concurrency where measurements justify them; the UI must report progress or errors, never stale success-shaped results | Tests cover cancel and error paths | A4 |
-| E3 | Add authentication/authorization, isolation, and audit logging before any shared or hosted deployment | Security checklist satisfied | A4 |
+| E2 | Add scan limits, cancellation, progress reporting, bounded concurrency where measurements justify them; the UI must report progress or errors, never stale success-shaped results | Tests cover cancel and error paths | A4a |
+| E3 | Add authentication/authorization, isolation, and audit logging before any shared or hosted deployment | Security checklist satisfied | A4b |
 | E4 | Add automated end-to-end browser tests against a real local backend | Full workflow test passes in CI | B3 |
 | E5 | Document supported platforms, formats, parser limitations, API compatibility, and migration behavior | Docs match implementation | all |
 
@@ -138,14 +140,17 @@ Rules:
 
 ```text
 Sprint 1:  A1 -> A2, A3 [DECISION]      (+ D1 in parallel, B0 [DECISION] in parallel)
-Sprint 2:  A4 -> A5 -> A6 -> A7         (+ D2 -> D3 [DECISION] -> D4)
+Sprint 2:  A4a -> A4b -> A4c -> A5 -> A6 -> A7
+           (+ D2 -> D3 [DECISION] -> D4)
 Sprint 3:  B1 -> B2 -> B4
 Sprint 4:  C1 -> C2 -> C3 -> C3b -> C4  (+ B3, B5)
 Sprint 5+: C5 (one category per sprint), then E1 -> E5
 ```
 
 Hard sequencing constraints:
-- A3 (API shape decision) must be explicitly approved by the user before A4 starts.
+- A3 (API shape decision) must be explicitly approved by the user before A4a starts.
+- A4a must be complete before A4b starts; A4b must be complete before A4c starts.
+- A4b must be complete before A5 and A7 start.
 - C3 must be complete before C4 starts.
 - D3 (thresholds) must be explicitly approved by the user before any C5 promotion.
 - B0 (discovery policy) must be explicitly approved by the user before B1 starts.

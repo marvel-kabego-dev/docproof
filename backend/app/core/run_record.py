@@ -9,6 +9,7 @@ from typing import Sequence
 from app.core.labels import display_label_for_repository
 from app.core.models import (
     DocumentationScope,
+    ReverificationOutcome,
     RunRecord,
     RunStatus,
     VerificationCoverage,
@@ -83,6 +84,10 @@ def create_run_record(
     coverage: VerificationCoverage | None = None,
     created_at: datetime | None = None,
     finished_at: datetime | None = None,
+    origin_run_id: str | None = None,
+    target_contract_id: str | None = None,
+    reverification_outcome: ReverificationOutcome | None = None,
+    reverification_reason: str | None = None,
 ) -> RunRecord:
     """Build a run record with a redacted label and captured Git revision."""
 
@@ -105,4 +110,8 @@ def create_run_record(
         coverage=coverage,
         created_at=created_at or datetime.now(timezone.utc),
         finished_at=finished_at,
+        origin_run_id=origin_run_id,
+        target_contract_id=target_contract_id,
+        reverification_outcome=reverification_outcome,
+        reverification_reason=reverification_reason,
     )
