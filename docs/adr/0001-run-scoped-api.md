@@ -225,18 +225,25 @@ any run API filter. `RunRecord.to_public_dict()` is the serialization boundary.
 
 ### Headers
 
-Current standards were checked:
+Current standards were checked against the published RFCs:
 
-- RFC 9745 defines `Deprecation` as a Structured Field Date, for example
-  `Deprecation: @1688169599`.
-- RFC 9111 §5.5 deprecates the `Warning` header field, so this project will not
-  use it.
-- RFC 5829 defines the `successor-version` link relation, which is suitable for
-  pointing at the run-scoped replacement route.
+- RFC 9745 (March 2025) §2.1 defines `Deprecation` as an Item Structured
+  Header Field whose value MUST be a Date as per RFC 9651 §3.3.7, for example
+  `Deprecation: @1688169599`. The date identifies when the resource is or will
+  be deprecated; sending it does not change resource behavior (§2.2, §5).
+- RFC 9111 §5.5 obsoletes the `Warning` header field, and the IANA Warn Code
+  Registry notes that it has been obsoleted for HTTP, so this project does not
+  send it.
+- RFC 5829 §3.6 (Informational) defines the registered `successor-version` link
+  relation for pointing at a successor version in a version history. A4c uses
+  it for the run-scoped replacement route in an RFC 8288 `Link` header.
 
-A4c will send `Deprecation` and `Link: <successor>; rel="successor-version"`
-on legacy adapters. It will not send `Warning`. `Location` on `202` is part of
-A4a (run creation) and A4b (re-verification).
+A4c sends `Deprecation: @1797897600` (2026-12-22T00:00:00Z, when the
+deprecation took effect) and `Link: <canonical-path>;
+rel="successor-version"` on legacy adapters. It does not send `Warning`.
+When an adapter has no run, its link points to the `/runs` collection rather
+than inventing a run ID. `Location` on `202` is part of A4a (run creation) and
+A4b (re-verification).
 
 ### Zombie runs
 

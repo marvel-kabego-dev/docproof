@@ -861,7 +861,8 @@ redacted error message from `RunRecord.to_public_dict()`.
   `successor_run_id`, `origin_run_id`, `target_contract_id`, and
   `Location: /runs/{successor_run_id}`. The transitional
   `POST /reverify/{contract_id}` runs the same implementation synchronously and
-  keeps the historical completed response shape through A4c.
+  keeps the historical completed response shape until the adapter is removed
+  at the end of A7.
 
 ### Target hashes, apply safety, and recovery
 
@@ -941,16 +942,133 @@ redacted error message from `RunRecord.to_public_dict()`.
 
 ### Validation
 
-- Focused A4b/run-scoped storage tests: **46 passed**
+- Focused A4b/run-scoped storage tests: **48 passed**
   (`python -m pytest tests/test_run_scoped_api.py tests/test_history_storage.py -q`).
-- Full backend suite: **704 passed** (`python -m pytest -q`).
+  This was re-verified against an archived copy of A4b `HEAD` at the start of
+  A4c; the A4b-time record of 46 passed was stale.
+- Full backend suite: **706 passed** (`python -m pytest -q`), also re-verified
+  against an archived copy of A4b `HEAD` at the start of A4c. The A4b-time
+  record of 704 passed was stale.
 
 ### Gaps left for later tasks
 
 - A4c adds deprecation headers (`Link`/`Deprecation`) and the final legacy
   compatibility removal plan.
-- Legacy reverify remains synchronous until A4c; the canonical route is
+- Legacy reverify remains synchronous through A7; the canonical route is
   asynchronous.
 - A6 still must restore the latest-run pointer/results across restart beyond
   the A4b `applying` recovery and handle zombie running runs.
 - A7 migrates the frontend to `run_id` and removes the legacy adapters.
+
+## A4c — Legacy adapter deprecation headers and removal plan
+
+### Verified HTTP standards
+
+- **RFC 9745, "The Deprecation HTTP Response Header Field" (March 2025)**,
+  §2.1 and §2.2: `Deprecation` is an Item Structured Header Field whose value
+  MUST be a Date as defined by RFC 9651 §3.3.7 (`@` followed by Unix seconds).
+  The date may be past or future and announces when the resource was or will
+  be deprecated. Sending it does not change resource behavior (§5). A4c uses
+  `Deprecation: @1797897600`, which is `2026-12-22T00:00:00Z`, the date the
+  A4c deprecation took effect. The RFC example timestamp `@1688169599` was
+  not copied as the project date.
+- **RFC 5829, "Link Relation Types for Simple Version Navigation between Web
+  Resources" (Informational, April 2010)**, §3.6: defines the registered
+  `successor-version` link relation for pointing to a successor version in a
+  version history. A4c uses `Link: <canonical-path>;
+  rel="successor-version"` (RFC 8288 Link syntax) to point to the canonical
+  run-scoped replacement route. RFC 5829 is Informational and originally
+  targets versioned resources; the canonical route is treated as the
+  successor resource for the deprecated adapter.
+- **RFC 9111 §5.5**: obsoletes the `Warning` header field (the IANA Warn Code
+  Registry also notes it has been obsoleted for HTTP per RFC 9111). No
+  `Warning` header is emitted.
+
+ADR 0001's Headers section was corrected to say "obsoletes" rather than
+"deprecates" for `Warning`, to record the RFC 9745 Structured Field Date
+requirement precisely, and to document the chosen deprecation date and no-run
+link behavior.
+
+### Implementation
+
+- Added shared header helpers in `backend/app/api/legacy.py`:
+  `legacy_header_values()`, `apply_legacy_headers()`, and
+  `legacy_http_exception()`, plus the fixed deprecation date and
+  `successor-version` relation constants.
+- All ten transitional adapters now emit `Deprecation` and `Link`, including
+  handler errors and framework validation errors:
+
+  A small middleware fallback in `backend/app/main.py` adds `Deprecation` and
+  a `/runs` collection `Link` to legacy responses that did not already set
+  them, such as `422` request-validation responses. Route handlers still set
+  the accurate run-scoped `Link` whenever a run or contract ID is resolved.
+  - `POST /verify` -> created run `/runs/{run_id}` (preserves `202` +
+    `Location: /runs/{run_id}` in asynchronous operation and the completed
+    legacy response shape).
+  - `GET /verify/status` -> latest run `/runs/{run_id}`, or `/runs` when no
+    run/record exists.
+  - `GET /contracts` -> `/runs/{run_id}/contracts`.
+  - `GET /contracts/{id}` -> `/runs/{run_id}/contracts/{id}`.
+  - `GET /fixes` -> `/runs/{run_id}/fixes`.
+  - `GET /trust-score` -> `/runs/{run_id}/trust-score`.
+  - `POST /approve/{id}` -> `/runs/{run_id}/contracts/{id}/approve`.
+  - `POST /reject/{id}` -> `/runs/{run_id}/contracts/{id}/reject`.
+  - `POST /reverify/{id}` -> origin run's canonical
+    `/runs/{run_id}/contracts/{id}/reverify`; the successor run still becomes
+    the latest run for subsequent adapter calls, and the legacy synchronous
+    response shape is unchanged.
+  - `GET /history` -> `/runs`.
+- When no run exists, data-route `404` responses and idle `/verify/status`
+  link to the `/runs` collection; no run ID is invented. Stale process-local
+  pointers to deleted runs still return explicit `404`.
+- Unexpected exceptions from legacy handlers are logged and converted to a
+  generic `500 Internal Server Error` response carrying both headers; exception
+  details are not exposed in the response. Non-legacy exceptions continue to
+  propagate to the normal server error handling.
+- No legacy adapter was removed. The removal plan remains: delete these ten
+  adapters at the end of A7 once the frontend uses `run_id` throughout;
+  `GET /health` and all canonical `/runs/...` routes remain.
+- Canonical routes do not emit the legacy deprecation headers.
+
+### Tests
+
+- Extended `backend/tests/test_run_scoped_api.py` with A4c compatibility
+  coverage:
+  - Structured Field Date syntax and value for `Deprecation`, exact `Link`
+    successor relation syntax, and absence of `Warning`.
+  - Full route matrix through every transitional route in the historical
+    legacy flow, including response bodies/status codes, `202` + `Location`,
+    and every `Link` target.
+  - Legacy re-verification historical response shape and successor becoming
+    the latest run for status, contracts, contract detail, fixes, and score,
+    with an origin-only contract returning `404` instead of leaking across
+    runs.
+  - No-run and stale-pointer explicit `404`s, legacy request-validation `422`
+    headers, plus `/verify/status` idle and `/history` collection links.
+  - Unexpected legacy handler failures return a logged, safe `500` with both
+    headers and no exception details in the response.
+  - Cross-run delegation checks with two runs on different repositories.
+  - Canonical routes check that no legacy `Deprecation`/`Link`/`Warning`
+    headers are emitted.
+
+### Validation
+
+- Focused A4c/run-scoped tests: **36 passed** in 27.49s
+  (`python -m pytest tests/test_run_scoped_api.py -q`).
+- Legacy API/history subset: **70 passed** in 35.58s
+  (`python -m pytest tests/test_api.py tests/test_history.py -q`).
+- Full backend suite: **715 passed** in 68.21s (`python -m pytest -q`).
+- Archived A4b `HEAD` verification: focused **48 passed**
+  (`python -m pytest tests/test_run_scoped_api.py tests/test_history_storage.py -q`)
+  and full **706 passed** (`python -m pytest -q`).
+- `git diff --check`: passed with no whitespace errors (Git printed only
+  working-copy LF/CRLF conversion warnings).
+
+### Gaps left for later tasks
+
+- A5 adds the lifecycle integration test with two interleaved runs on
+  different projects.
+- A6 restores the latest-run pointer/results across restart and handles
+  zombie running runs.
+- A7 migrates the frontend to `run_id`, persists history scope display, and
+  removes the deprecated legacy adapters at the end of A7.

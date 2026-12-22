@@ -1,7 +1,9 @@
 """Tests for the run-scoped API and storage layer (roadmap A4a)."""
 from __future__ import annotations
 
+import re
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -1129,3 +1131,400 @@ def test_startup_recovery_completes_confirmed_successor(
     assert state is not None
     assert state.lifecycle_state == "confirmed"
     assert history_db.get_run_record(successor_id).status == "completed"
+
+
+# ---------------------------------------------------------------------------
+# Roadmap A4c: legacy adapter deprecation headers and final compatibility
+# ---------------------------------------------------------------------------
+
+_EXPECTED_DEPRECATION = "@1797897600"  # 2026-12-22T00:00:00Z
+
+
+def _assert_legacy_headers(response, successor_path: str) -> None:
+    assert response.headers["Deprecation"] == _EXPECTED_DEPRECATION
+    assert response.headers["Link"] == (
+        f'<{successor_path}>; rel="successor-version"'
+    )
+    assert "Warning" not in response.headers
+
+
+def _deprecation_repo(tmp_path: Path) -> tuple[Path, Path]:
+    repo = tmp_path / "deprecation_repo"
+    repo.mkdir()
+    readme = repo / "README.md"
+    readme.write_text("Requires Node.js 18+\n", encoding="utf-8")
+    return repo, readme
+
+
+def _two_fix_result() -> PipelineResult:
+    def fix(contract_id: str) -> FixSuggestion:
+        return FixSuggestion(
+            contract_id=contract_id,
+            area="runtime_requirements",
+            patch_type="doc_edit",
+            target_file="README.md",
+            description="Update the documented Node.js version.",
+            diff=(
+                "--- a/README.md\n"
+                "+++ b/README.md\n"
+                "@@ -1,1 +1,1 @@\n"
+                "-Requires Node.js 18+\n"
+                "+Requires Node.js 20+"
+            ),
+            raw_fix="Requires Node.js 20+",
+        )
+
+    contracts = [_contract("DEP-A"), _contract("DEP-B")]
+    return PipelineResult(
+        contracts=contracts,
+        fixes=[fix("DEP-A"), fix("DEP-B")],
+        reverification=None,
+        summary=VerificationSummary(
+            total=2,
+            passed=0,
+            failed=2,
+            warnings=0,
+        ),
+        trust_score=0.0,
+        trust_score_after=None,
+        elapsed_seconds=0.0,
+    )
+
+
+def _fresh_pass_result(contract_id: str) -> PipelineResult:
+    passed = _contract(
+        contract_id,
+        claim="Requires Node.js 20+",
+        status="pass",
+    )
+    return _pipeline_result([passed])
+
+
+def test_deprecation_header_is_structured_field_date_and_no_warning():
+    response = client.get("/history")
+
+    assert response.status_code == 200
+    deprecation = response.headers["Deprecation"]
+    assert re.fullmatch(r"@[0-9]+", deprecation)
+    assert deprecation == _EXPECTED_DEPRECATION
+    assert datetime.fromtimestamp(
+        int(deprecation[1:]),
+        tz=timezone.utc,
+    ) == datetime(2026, 12, 22, tzinfo=timezone.utc)
+    assert "Warning" not in response.headers
+
+
+def test_legacy_routes_emit_headers_and_preserve_response_shapes(
+    tmp_path,
+    monkeypatch,
+):
+    repo, readme = _deprecation_repo(tmp_path)
+    monkeypatch.setattr(
+        "app.runs.service.run_orchestration_pipeline",
+        lambda **_: _two_fix_result(),
+    )
+
+    verify = client.post("/verify", json=_payload(repo))
+    assert verify.status_code == 200
+    verify_body = verify.json()
+    run_id = verify_body.get("run_id")
+    if run_id is None:
+        run_id = client.get("/runs").json()[0]["run_id"]
+    # The legacy completed response keeps its historical shape.
+    assert verify_body["status"] == "completed"
+    assert verify_body["repository"] == str(repo)
+    assert len(verify_body["contracts"]) == 2
+    assert len(verify_body["fixes"]) == 2
+    assert verify_body["reverification"] is None
+    assert verify_body["trust_score_after"] is None
+    _assert_legacy_headers(verify, f"/runs/{run_id}")
+
+    status = client.get("/verify/status")
+    assert status.status_code == 200
+    assert status.json()["status"] == "complete"
+    _assert_legacy_headers(status, f"/runs/{run_id}")
+
+    contracts = client.get("/contracts")
+    assert contracts.status_code == 200
+    assert [c["id"] for c in contracts.json()] == ["DEP-A", "DEP-B"]
+    _assert_legacy_headers(contracts, f"/runs/{run_id}/contracts")
+
+    one = client.get("/contracts/DEP-A")
+    assert one.status_code == 200
+    assert one.json()["id"] == "DEP-A"
+    _assert_legacy_headers(one, f"/runs/{run_id}/contracts/DEP-A")
+
+    fixes = client.get("/fixes")
+    assert fixes.status_code == 200
+    assert [f["contract_id"] for f in fixes.json()] == ["DEP-A", "DEP-B"]
+    _assert_legacy_headers(fixes, f"/runs/{run_id}/fixes")
+
+    score = client.get("/trust-score")
+    assert score.status_code == 200
+    assert score.json()["score"] == 0.0
+    _assert_legacy_headers(score, f"/runs/{run_id}/trust-score")
+
+    approved = client.post("/approve/DEP-A")
+    assert approved.status_code == 200
+    assert approved.json()["approvalStatus"] == "approved"
+    _assert_legacy_headers(
+        approved,
+        f"/runs/{run_id}/contracts/DEP-A/approve",
+    )
+
+    rejected = client.post("/reject/DEP-B")
+    assert rejected.status_code == 200
+    assert rejected.json()["approvalStatus"] == "rejected"
+    _assert_legacy_headers(
+        rejected,
+        f"/runs/{run_id}/contracts/DEP-B/reject",
+    )
+
+    history = client.get("/history")
+    assert history.status_code == 200
+    assert len(history.json()) == 1
+    _assert_legacy_headers(history, "/runs")
+
+    fresh = _fresh_pass_result("DEP-A")
+    monkeypatch.setattr(
+        "app.runs.reverification.run_orchestration_pipeline",
+        lambda **_: fresh,
+    )
+    reverified = client.post("/reverify/DEP-A")
+    assert reverified.status_code == 200
+    body = reverified.json()
+    successor_id = body["run_id"]
+    # Legacy re-verification keeps its historical synchronous response shape.
+    assert successor_id != run_id
+    assert body["origin_run_id"] == run_id
+    assert body["contract_id"] == "DEP-A"
+    assert body["verified_contract_id"] == "DEP-A"
+    assert body["verified_from_disk"] is True
+    assert body["file_changed"] is True
+    assert body["target_file"] == "README.md"
+    assert body["applied_fix_count"] == 1
+    assert body["summary"]["passed"] == 1
+    assert body["coverage"] is not None
+    assert readme.read_text(encoding="utf-8") == "Requires Node.js 20+\n"
+    _assert_legacy_headers(
+        reverified,
+        f"/runs/{run_id}/contracts/DEP-A/reverify",
+    )
+
+    # The successor run is now the latest run for every legacy adapter, and
+    # the adapters do not fall back to the origin run.
+    successor_status = client.get("/verify/status")
+    assert successor_status.json()["status"] == "complete"
+    _assert_legacy_headers(successor_status, f"/runs/{successor_id}")
+
+    latest_contracts = client.get("/contracts")
+    assert [c["id"] for c in latest_contracts.json()] == ["DEP-A"]
+    _assert_legacy_headers(
+        latest_contracts,
+        f"/runs/{successor_id}/contracts",
+    )
+
+    latest_contract = client.get("/contracts/DEP-A")
+    assert latest_contract.status_code == 200
+    assert latest_contract.json()["status"] == "pass"
+    assert latest_contract.json()["reverified"] is True
+    _assert_legacy_headers(
+        latest_contract,
+        f"/runs/{successor_id}/contracts/DEP-A",
+    )
+
+    origin_only = client.get("/contracts/DEP-B")
+    assert origin_only.status_code == 404
+    _assert_legacy_headers(
+        origin_only,
+        f"/runs/{successor_id}/contracts/DEP-B",
+    )
+
+    latest_fixes = client.get("/fixes")
+    assert latest_fixes.json() == []
+    _assert_legacy_headers(latest_fixes, f"/runs/{successor_id}/fixes")
+
+    latest_score = client.get("/trust-score")
+    assert latest_score.json()["score"] == 100.0
+    _assert_legacy_headers(
+        latest_score,
+        f"/runs/{successor_id}/trust-score",
+    )
+
+    # The origin run remains intact and is still addressable canonically.
+    origin = client.get(f"/runs/{run_id}/contracts").json()
+    assert {c["id"] for c in origin} == {"DEP-A", "DEP-B"}
+
+
+def test_legacy_verify_202_preserves_location_with_deprecation_headers():
+    class ManualExecutor:
+        synchronous = False
+
+        def __init__(self):
+            self.tasks = []
+
+        def submit(self, task):
+            self.tasks.append(task)
+
+            class Handle:
+                synchronous = False
+
+                def wait(self):
+                    return None
+
+            return Handle()
+
+    manual = ManualExecutor()
+    execution.set_executor(manual)
+
+    response = client.post("/verify", json=_payload(SAMPLE_REPO))
+
+    assert response.status_code == 202
+    assert response.json() == {
+        "status": "running",
+        "repository": str(SAMPLE_REPO),
+    }
+    assert len(manual.tasks) == 1
+    location = response.headers["Location"]
+    assert location.startswith("/runs/")
+    run_id = location.rsplit("/", 1)[1]
+    _assert_legacy_headers(response, f"/runs/{run_id}")
+    assert "Warning" not in response.headers
+
+
+def test_legacy_no_run_keeps_404_and_collection_link():
+    routes = (
+        ("GET", "/contracts"),
+        ("GET", "/contracts/DP-001"),
+        ("GET", "/fixes"),
+        ("GET", "/trust-score"),
+        ("POST", "/approve/DP-001"),
+        ("POST", "/reject/DP-001"),
+        ("POST", "/reverify/DP-001"),
+    )
+    for method, path in routes:
+        response = client.request(method, path)
+        assert response.status_code == 404
+        assert response.json() == {
+            "detail": "No verification run exists in this process."
+        }
+        _assert_legacy_headers(response, "/runs")
+
+    status = client.get("/verify/status")
+    assert status.status_code == 200
+    assert status.json()["status"] == "idle"
+    _assert_legacy_headers(status, "/runs")
+
+    history = client.get("/history")
+    assert history.status_code == 200
+    assert history.json() == []
+    _assert_legacy_headers(history, "/runs")
+
+
+def test_legacy_validation_errors_carry_headers_without_inventing_run():
+    missing_body = client.post("/verify", json={})
+    assert missing_body.status_code == 422
+    _assert_legacy_headers(missing_body, "/runs")
+
+    bad_limit = client.get("/history?limit=0")
+    assert bad_limit.status_code == 422
+    _assert_legacy_headers(bad_limit, "/runs")
+
+
+def test_legacy_unhandled_exception_returns_logged_500_with_headers(
+    monkeypatch,
+    caplog,
+):
+    def fail_history_read(**_kwargs):
+        raise RuntimeError("private storage detail")
+
+    monkeypatch.setattr(history_db, "get_history", fail_history_read)
+
+    with caplog.at_level("ERROR", logger="app.main"):
+        response = client.get("/history")
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert "private storage detail" not in response.text
+    _assert_legacy_headers(response, "/runs")
+    assert "Unhandled exception while handling legacy route /history" in caplog.text
+
+
+def test_legacy_stale_pointer_does_not_return_deleted_run_data():
+    run_id = _start_run()
+    _assert_legacy_headers(
+        client.get("/contracts"),
+        f"/runs/{run_id}/contracts",
+    )
+
+    history_db.clear_history()
+
+    response = client.get("/contracts")
+    assert response.status_code == 404
+    assert response.json() == {
+        "detail": "No verification run exists in this process."
+    }
+    _assert_legacy_headers(response, "/runs")
+
+
+def test_legacy_adapters_resolve_latest_run_without_cross_run_leak(tmp_path):
+    repo_a = SAMPLE_REPO
+    repo_b = _copy_sample_repository(tmp_path)
+    readme_b = repo_b / "README.md"
+    readme_b.write_text(
+        readme_b.read_text(encoding="utf-8").replace(
+            "Node.js 18+",
+            "Node.js 16+",
+        ),
+        encoding="utf-8",
+    )
+
+    first = client.post("/verify", json=_payload(repo_a))
+    assert first.status_code == 200
+    run_a = client.get("/runs").json()[0]["run_id"]
+
+    second = client.post("/verify", json=_payload(repo_b))
+    assert second.status_code == 200
+    run_b = client.get("/runs").json()[0]["run_id"]
+    assert run_b != run_a
+    _assert_legacy_headers(second, f"/runs/{run_b}")
+
+    latest = client.get("/contracts")
+    assert any(
+        "Node.js 16+" in contract["claim"]
+        for contract in latest.json()
+    )
+    assert not any(
+        "Node.js 18+" in contract["claim"]
+        for contract in latest.json()
+    )
+    _assert_legacy_headers(latest, f"/runs/{run_b}/contracts")
+
+    contracts_a = client.get(f"/runs/{run_a}/contracts").json()
+    contracts_b = client.get(f"/runs/{run_b}/contracts").json()
+    only_in_a = {c["id"] for c in contracts_a} - {
+        c["id"] for c in contracts_b
+    }
+    assert only_in_a
+    leak = client.get(f"/contracts/{sorted(only_in_a)[0]}")
+    assert leak.status_code == 404
+    _assert_legacy_headers(
+        leak,
+        f"/runs/{run_b}/contracts/{sorted(only_in_a)[0]}",
+    )
+
+
+def test_canonical_routes_do_not_emit_legacy_deprecation_headers():
+    run_id = _start_run()
+    for path in (
+        "/runs",
+        f"/runs/{run_id}",
+        f"/runs/{run_id}/contracts",
+        f"/runs/{run_id}/fixes",
+        f"/runs/{run_id}/trust-score",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "Deprecation" not in response.headers
+        assert "Link" not in response.headers
+        assert "Warning" not in response.headers

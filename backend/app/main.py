@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 from typing import AsyncGenerator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 
 from app.core import config
 from app.runs import reverification
@@ -20,6 +22,14 @@ from app.api import (
     trust_score,
     verify,
 )
+from app.api.legacy import (
+    LEGACY_COLLECTION_PATH,
+    LEGACY_DEPRECATION_HEADER,
+    is_legacy_route,
+    legacy_header_values,
+)
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -57,6 +67,36 @@ app.include_router(reverify.router)
 app.include_router(history.router)
 app.include_router(trust_score.router)
 app.include_router(fix.router)
+
+
+@app.middleware("http")
+async def legacy_deprecation_headers_fallback(request: Request, call_next):
+    """Ensure even framework-generated legacy errors carry deprecation headers."""
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        if not is_legacy_route(request.method, request.url.path):
+            raise
+
+        logger.exception(
+            "Unhandled exception while handling legacy route %s",
+            request.url.path,
+        )
+        response = PlainTextResponse(
+            "Internal Server Error",
+            status_code=500,
+            headers=legacy_header_values(LEGACY_COLLECTION_PATH),
+        )
+
+    if is_legacy_route(request.method, request.url.path):
+        if "deprecation" not in response.headers:
+            response.headers["Deprecation"] = LEGACY_DEPRECATION_HEADER
+        if "link" not in response.headers:
+            response.headers["Link"] = legacy_header_values(
+                LEGACY_COLLECTION_PATH
+            )["Link"]
+    return response
 
 
 # ---------------------------------------------------------------------------

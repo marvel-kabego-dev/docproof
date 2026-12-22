@@ -262,8 +262,9 @@ pollable immediately and reports `reverification_outcome` (`confirmed`,
 `rolled_back`, or `rollback_failed`) when it finishes. A `rollback_failed`
 outcome means file restoration failed: the origin fix remains `applying`, its
 backup is retained, and manual intervention is required. The transitional
-`POST /reverify/{contract_id}` waits for the same operation and keeps the
-historical completed response shape through A4c.
+`POST /reverify/{contract_id}` waits for the same operation and keeps its
+synchronous historical completed response shape until the legacy adapters are
+removed at the end of A7.
 
 ## 7. Architecture
 
@@ -323,20 +324,47 @@ The chosen run-scoped routes (ADR
   asynchronous re-verification (`202` + successor `Location`). It resolves only
   the exact run, contract, and fix with no latest-run fallback.
 
-During the transition, the existing global routes remain adapters that resolve
-the most recently created run in the process once, then use the same per-run
-store: `POST /verify`, `GET /verify/status`, `GET /contracts`,
-`GET /contracts/{contract_id}`, `GET /fixes`, `GET /trust-score`,
-`POST /approve/{contract_id}`, `POST /reject/{contract_id}`,
-`POST /reverify/{contract_id}`, and `GET /history`. Data routes return an
-explicit `404` when no run exists in the process rather than seeded or stale
-results; `GET /verify/status` reports `idle` (or the last validation error)
-because the frontend polls it before a run starts. Legacy approve/reject
-delegate to the same lifecycle rules, while still allowing seeded contracts
-without a stored fix to record a decision. Legacy re-verification waits for the
-same crash-safe operation, creates a successor run, which becomes the latest run
-for subsequent adapter calls, and keeps its historical completed response shape.
-No deprecation headers are sent yet (A4c).
+During the transition, the existing global routes remain **deprecated
+adapters** that resolve the most recently created run in the process once, then
+use the same per-run store. They are planned for removal at the end of A7,
+once the frontend carries `run_id` throughout; `GET /health` remains global.
+
+| Transitional legacy route | Canonical run-scoped replacement |
+|---|---|
+| `POST /verify` | `POST /runs` (response `Link` targets the created `/runs/{run_id}`) |
+| `GET /verify/status` | `GET /runs/{run_id}` (or `GET /runs` when no run exists) |
+| `GET /contracts` | `GET /runs/{run_id}/contracts` |
+| `GET /contracts/{contract_id}` | `GET /runs/{run_id}/contracts/{contract_id}` |
+| `GET /fixes` | `GET /runs/{run_id}/fixes` |
+| `GET /trust-score` | `GET /runs/{run_id}/trust-score` |
+| `POST /approve/{contract_id}` | `POST /runs/{run_id}/contracts/{contract_id}/approve` |
+| `POST /reject/{contract_id}` | `POST /runs/{run_id}/contracts/{contract_id}/reject` |
+| `POST /reverify/{contract_id}` | `POST /runs/{run_id}/contracts/{contract_id}/reverify` |
+| `GET /history` | `GET /runs` |
+
+Every legacy adapter response, including error responses, includes these
+headers:
+
+- `Deprecation: @1797897600` — an Item Structured Field Date per RFC 9745,
+  representing `2026-12-22T00:00:00Z`, when this deprecation took effect.
+- `Link: <canonical-path>; rel="successor-version"` — per RFC 5829, pointing
+  to the canonical replacement route. When the adapter has resolved or created
+  a run, the path includes that run's ID; when no run exists, it points to the
+  `/runs` collection rather than inventing a run ID.
+
+No `Warning` header is emitted because RFC 9111 §5.5 obsoletes that header
+field. Data routes return an explicit `404` when no run exists in the process
+rather than seeded or stale results; `GET /verify/status` reports `idle` (or the
+last validation error) because the frontend polls it before a run starts.
+Unexpected legacy handler failures are logged and return a generic `500`
+response with both headers, without exposing exception details.
+Legacy approve/reject delegate to the same lifecycle rules, while still allowing
+seeded contracts without a stored fix to record a decision. Legacy
+re-verification waits for the same crash-safe operation, creates a successor
+run, which becomes the latest run for subsequent adapter calls, and keeps its
+historical completed response shape. Legacy `POST /verify` preserves its `202`
+with `Location` behavior in asynchronous operation. The canonical routes do not
+emit the legacy deprecation headers.
 
 The route implementations are in `backend/app/api/`. See
 [main.py](backend/app/main.py) for router registration and application setup.
@@ -561,10 +589,10 @@ npm run build
 
 Latest validation recorded in `technical_findings.md`:
 
-- Backend: 704 tests passed (A4b full suite).
-- Frontend logic: 11 tests passed.
-- TypeScript typecheck: passed.
-- Production build: passed.
+- Backend: 715 tests passed (A4c full suite).
+- Frontend: not re-run for A4c because no frontend files changed; the last
+  recorded run before A4c had 11 logic tests passed, typecheck passed, and
+  production build passed.
 
 These checks do not replace a live browser-to-backend workflow test or prove
 scanner accuracy on arbitrary external projects.

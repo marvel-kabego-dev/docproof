@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Response
 
-from app.api.legacy import latest_run_id_or_404
+from app.api.legacy import (
+    apply_legacy_headers,
+    latest_run_id_or_404,
+    legacy_http_exception,
+)
 from app.fixes.lifecycle import LifecycleError
 from app.runs import reverification
 from app.storage import history_db
@@ -11,7 +15,10 @@ router = APIRouter()
 
 
 @router.post("/reverify/{contract_id}")
-def reverify_contract(contract_id: str) -> dict:
+def reverify_contract(
+    contract_id: str,
+    response: Response,
+) -> dict:
     """Transitional synchronous re-verification for the latest run.
 
     The shared implementation snapshots the file, persists the successor run,
@@ -21,11 +28,13 @@ def reverify_contract(contract_id: str) -> dict:
     """
 
     run_id = latest_run_id_or_404()
+    successor_path = f"/runs/{run_id}/contracts/{contract_id}/reverify"
     contract = history_db.get_contract(run_id, contract_id)
     if contract is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Contract '{contract_id}' not found.",
+        raise legacy_http_exception(
+            404,
+            f"Contract '{contract_id}' not found.",
+            successor_path,
         )
 
     try:
@@ -34,15 +43,18 @@ def reverify_contract(contract_id: str) -> dict:
             contract_id,
         )
     except LifecycleError as exc:
-        raise HTTPException(
-            status_code=exc.status_code,
-            detail=exc.message,
+        raise legacy_http_exception(
+            exc.status_code,
+            exc.message,
+            successor_path,
         ) from exc
 
     if result.outcome != "confirmed":
-        raise HTTPException(
-            status_code=result.status_code,
-            detail=result.message,
+        raise legacy_http_exception(
+            result.status_code,
+            result.message,
+            successor_path,
         )
 
+    apply_legacy_headers(response, successor_path)
     return result.legacy_body()
